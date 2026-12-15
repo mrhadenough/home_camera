@@ -1,0 +1,11 @@
+# Camera-free, dormant scaffold. Never put camera credentials in this tracked file.
+# No browser proxy and no host port mappings are provided at this stage.
+api:
+  listen: ":1984"
+rtsp:
+  listen: ":8554"
+webrtc:
+  listen: ":8555"
+streams: {}
+log:
+  level: warn

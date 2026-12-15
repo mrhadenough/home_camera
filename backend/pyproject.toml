@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools==84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tapo-console-api"
+version = "0.1.0"
+description = "Local single-camera console: camera-free foundation"
+requires-python = ">=3.13"
+dependencies = ["fastapi==0.168.1", "uvicorn==0.57.0"]
+
+[project.optional-dependencies]
+test = ["httpx2==2.18.1", "pytest==9.2.0"]
+
+[tool.setuptools.packages.find]
+include = ["camera_console*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,90 @@
+name: tapo-console
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "5m"
+    max-file: "3"
+
+services:
+  api:
+    build: ./backend
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    environment:
+      CAMERA_MODE: demo
+      APP_ORIGIN: ${APP_ORIGIN:-http://localhost:8080}
+      APP_USERNAME: ${APP_USERNAME:-admin}
+      APP_PASSWORD_HASH_FILE: /run/secrets/console_password_hash
+      APP_DATABASE: /data/console.sqlite3
+    secrets:
+      - console_password_hash
+    volumes:
+      - ./.local/data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    networks: [control]
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import os, urllib.request; r=urllib.request.Request('http://127.0.0.1:8000/api/health',headers={'Host': __import__('urllib.parse',fromlist=['urlsplit']).urlsplit(os.environ['APP_ORIGIN']).netloc}); urllib.request.urlopen(r,timeout=2)"
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    logging: *logging
+
+  web:
+    build:
+      context: .
+      dockerfile: infra/web.Dockerfile
+    ports:
+      - "${WEB_BIND:-127.0.0.1}:${WEB_PORT:-8080}:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    networks: [control]
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1:8080/healthz]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+    logging: *logging
+
+  # Dormant scaffold only: no camera sources and no exposed host ports.
+  # There are intentionally no browser routes to this management API.
+  media:
+    profiles: [media-scaffold]
+    image: alexxit/go2rtc:1.10.0@sha256:1908d097d1747e52abc5d17b337869d8bc7c3929938b7d26606550b23287752f
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    entrypoint: ["/usr/local/bin/go2rtc"]
+    command: ["-config", "/etc/go2rtc.yaml"]
+    volumes:
+      - ./infra/go2rtc.yaml:/etc/go2rtc.yaml:ro
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    networks: [control]
+    logging: *logging
+
+secrets:
+  console_password_hash:
+    file: ./.local/secrets/console_password_hash
+
+networks:
+  control:
+    internal: true
