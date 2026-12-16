@@ -3,6 +3,7 @@ import { api, ApiError, capabilityIds } from './api'
 import type { Camera, CapabilityId, PtzAction, Session } from './api'
 import { startLiveStream } from './live-stream'
 import type { StreamState } from './live-stream'
+import ManualRecording from './ManualRecording'
 
 const labels: Record<CapabilityId, string> = {
   live_video: 'Live video', audio: 'Audio', ptz: 'Pan & tilt', manual_recording: 'Manual recording',
@@ -27,12 +28,13 @@ function StreamViewer({ name, onExpired }: { name: string; onExpired: () => void
   const [audio, setAudio] = useState(false)
   const [muted, setMuted] = useState(true)
   const [snapshotError, setSnapshotError] = useState('')
+  const [zoom, setZoom] = useState<'1' | '1.5' | '2' | '3'>('1')
   const generation = useRef(0)
   const urls = useRef(new Set<string>())
   useEffect(() => {
     const video = videoRef.current!
     const current = ++generation.current
-    setMuted(true); setSnapshotError('')
+    setMuted(true); setSnapshotError(''); setZoom('1')
     const dispose = startLiveStream(video, {
       state: value => { if (generation.current === current) setState(value) },
       audio: value => { if (generation.current === current) setAudio(value) },
@@ -85,7 +87,7 @@ function StreamViewer({ name, onExpired }: { name: string; onExpired: () => void
   return <>
     <section className="viewer" aria-label="Camera video">
       <div className="viewer-top"><span>{name}</span><span className="status-chip" role="status">{stateLabels[state]}</span></div>
-      <video ref={videoRef} className="live-video" autoPlay muted={muted} playsInline aria-label="Configured camera stream" />
+      <div className="video-clip"><video ref={videoRef} className={`live-video zoom-${zoom.replace('.', '-')}`} autoPlay muted={muted} playsInline aria-label="Configured camera stream" /></div>
       <div className="stream-status"><p>{explanations[state]}</p>
         <div className="internet-actions"><button onClick={() => setAttempt(n => n + 1)} disabled={state === 'expired'}>Reconnect video</button>
           {state === 'connecting' && <button onClick={() => { void videoRef.current?.play().catch(() => {}) }}>Play video</button>}
@@ -93,8 +95,8 @@ function StreamViewer({ name, onExpired }: { name: string; onExpired: () => void
       </div>
     </section>
     <div className="media-controls" aria-label="Media controls">
-      <div className="disabled-control"><button disabled aria-describedby="recording-reason">Start recording</button><p id="recording-reason">Server recording and storage are not configured.</p></div>
-      <div className="disabled-control"><button disabled={state !== 'live'} onClick={snapshot} aria-describedby="snapshot-reason">Snapshot</button><p id="snapshot-reason">Downloads the currently playing frame as JPEG; requires playable video.</p></div>
+      <div className="disabled-control"><label>Browser digital zoom<select aria-describedby="zoom-reason" disabled={state !== 'live'} value={state === 'live' ? zoom : '1'} onChange={event => { if (state === 'live') setZoom(event.target.value as typeof zoom) }}><option value="1">1×</option><option value="1.5">1.5×</option><option value="2">2×</option><option value="3">3×</option></select></label><p id="zoom-reason">Browser-only center crop while playing. No camera movement or network commands.</p></div>
+      <div className="disabled-control"><button disabled={state !== 'live'} onClick={snapshot} aria-describedby="snapshot-reason">Snapshot</button><p id="snapshot-reason">Downloads the full, unzoomed playing frame as JPEG; requires playable video.</p></div>
       <div className="disabled-control"><button disabled={!audio} onClick={toggleMute} aria-describedby="audio-reason">{audio ? muted ? 'Unmute' : 'Mute' : 'Audio'}</button><p id="audio-reason">{audio ? 'Audio was negotiated. Video starts muted.' : 'No playable audio has been negotiated.'}</p></div>
     </div>
     {snapshotError && <p role="alert" className="error-message">{snapshotError}</p>}
@@ -104,6 +106,7 @@ function StreamViewer({ name, onExpired }: { name: string; onExpired: () => void
 function PtzControls({ camera, session, onExpired }: { camera?: Camera; session: Session; onExpired: () => void }) {
   const supported = camera?.mode === 'live' && camera.capabilities.some(c => c.id === 'ptz' && c.state === 'supported')
   const reason = camera?.capabilities.find(c => c.id === 'ptz')?.reason ?? 'Capability not verified. No hardware evidence is available.'
+  const [stepMs, setStepMs] = useState(250)
   const [moving, setMoving] = useState(false)
   const [stopping, setStopping] = useState(false)
   const [uncertain, setUncertain] = useState(false)
@@ -122,7 +125,7 @@ function PtzControls({ camera, session, onExpired }: { camera?: Camera; session:
     const current = ++sequence.current
     setMessage('')
     try {
-      await api.ptz(stop ? { action } : { action, duration_ms: 250 }, session.csrf_token)
+      await api.ptz(stop ? { action } : { action, duration_ms: stepMs }, session.csrf_token)
       if (!mounted.current || sequence.current !== current) return
       setUncertain(false)
       setMessage(stop ? 'Stop accepted. Physical movement has not been verified.' : 'Step accepted. The server bounds movement and sends Stop automatically.')
@@ -131,7 +134,8 @@ function PtzControls({ camera, session, onExpired }: { camera?: Camera; session:
       if (error instanceof ApiError && (error.status === 401 || (session.auth_disabled && error.status === 403))) { onExpired(); return }
       if (sequence.current !== current) return
       setUncertain(true)
-      setMessage('Movement status is uncertain. Use Stop before trying another step.')
+      const failure = error instanceof ApiError && error.status ? `Command failed (HTTP ${error.status}).` : 'Command response was not confirmed.'
+      setMessage(`${failure} Movement status is uncertain. Use Stop before trying another step.`)
     } finally {
       if (stop) stopLock.current = false
       else moveLock.current = false
@@ -139,14 +143,17 @@ function PtzControls({ camera, session, onExpired }: { camera?: Camera; session:
     }
   }
   return <section className="card"><div className="card-heading"><h2>Pan & tilt</h2><span className="subtle-label">{supported ? 'BOUNDED STEPS' : 'DISABLED'}</span></div>
-    <p className="muted compact">Each click requests one 250 ms step and Stop. The camera-side fallback timeout is at most 1 s. No press-and-hold movement.</p>
+    <label>Step duration <select value={stepMs} disabled={!supported || moving || stopping || uncertain} onChange={e => setStepMs(Number(e.target.value))}>
+      <option value={100}>100 ms</option><option value={250}>250 ms (default)</option>
+    </select></label>
+    <p className="muted compact">Each click requests one step and Stop. A shorter pulse limits requested movement, not motor pitch. The camera-side fallback timeout is at most 1 s.</p>
     <div className="dpad" role="group" aria-label="Pan and tilt controls">{([
       ['up', 'Tilt up', '↑'], ['left', 'Pan left', '←'], ['stop', 'Stop', '■'], ['right', 'Pan right', '→'], ['down', 'Tilt down', '↓'],
     ] as const).map(([action, label, icon], index) => <button key={action} aria-label={label} aria-describedby="ptz-reason" className={`direction direction-${index}`}
       disabled={action === 'stop' ? stopping || !(supported || moving || uncertain) : !supported || moving || stopping || uncertain} onClick={() => { void send(action) }}>{icon}</button>)}</div>
     <p className="fine" id="ptz-reason">{reason}</p>
     {message && <p role={uncertain ? 'alert' : 'status'} className={uncertain ? 'error-message' : 'info-message'}>{message}</p>}
-    <div className="disabled-control"><button disabled aria-describedby="tracking-reason">Auto tracking</button><p id="tracking-reason">{camera?.mode === 'demo' ? camera.capabilities.find(c => c.id === 'auto_tracking')?.reason : 'Automatic tracking is not implemented.'}</p></div>
+    <div className="disabled-control"><button disabled aria-describedby="tracking-reason">Auto tracking</button><p id="tracking-reason">{camera?.mode === 'demo' ? camera.capabilities.find(c => c.id === 'auto_tracking')?.reason : 'Use the Tapo app to enable Motion Tracking and Person Detection. For camera-side event clips, select Detection Recording in the microSD recording schedule.'}</p></div>
   </section>
 }
 
@@ -160,20 +167,21 @@ export default function LiveCamera({ camera, session, onExpired, onRefresh, refr
       <section className="viewer" aria-label="Offline video placeholder"><div className="viewer-top"><span>{camera?.name ?? 'Camera'}</span><span className="status-chip">No stream</span></div>
         <div className="viewer-empty"><h2>No video source configured</h2><p>This is an offline placeholder, not a live feed.<br />No camera or simulated footage is being displayed.</p><span className="outline-badge">HARDWARE NOT VERIFIED</span></div>
       </section>
-      <div className="media-controls" aria-label="Media controls">{(['manual_recording', 'snapshot', 'audio'] as const).map(id => <div key={id} className="disabled-control"><button disabled aria-describedby={`control-${id}`}>{id === 'manual_recording' ? 'Start recording' : labels[id]}</button><p id={`control-${id}`}>{reason(id)}</p></div>)}</div>
+      <div className="media-controls" aria-label="Media controls">{(['snapshot', 'audio'] as const).map(id => <div key={id} className="disabled-control"><button disabled aria-describedby={`control-${id}`}>{labels[id]}</button><p id={`control-${id}`}>{reason(id)}</p></div>)}</div>
     </>}
+    <ManualRecording session={session} onExpired={onExpired} />
     <section className="card capabilities-card"><div className="card-heading"><h2>Camera capabilities</h2><button onClick={onRefresh} disabled={refreshing}>{refreshing ? 'Refreshing camera…' : 'Refresh camera'}</button></div>
-      <p className="muted compact">Capabilities are server-reported, not physical hardware verification. Unknown does not mean supported. Status refresh is manual.</p>
+      <details><summary>Capabilities & diagnostics</summary><p className="muted compact">Server-reported capabilities, not physical hardware verification. Unavailable pan & tilt discovery retries automatically a few times.</p>
       <div className="capability-list">{capabilityIds.map(id => {
         const cap = camera?.capabilities.find(c => c.id === id)
         return <div className="capability" key={id}><div><strong>{cap?.name ?? labels[id]}</strong><p>{reason(id)}</p></div><span className="unknown-badge">{cap?.state === 'supported' ? 'Supported' : cap?.state === 'unsupported' ? 'Unsupported' : cap?.state === 'temporarily_unavailable' ? 'Temporarily unavailable' : 'Unknown'}</span></div>
       })}</div>
-    </section>
+      </details></section>
   </div><div className="live-side">
     <PtzControls camera={camera} session={session} onExpired={onExpired} />
-    <section className="card"><div className="card-heading"><h2>Connection details</h2></div><dl className="diagnostics">{[
+    <details className="card"><summary>Connection details</summary><dl className="diagnostics">{[
       ['Mode', camera?.mode ?? 'Unavailable'], ['Connection', camera?.connection.replaceAll('_', ' ') ?? 'Unavailable'], ['Hardware', 'Not verified'],
       ['Model', camera?.model ?? 'Unverified'], ['Firmware', camera?.firmware ?? 'Unverified'],
-    ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl><p className="fine">{camera?.message ?? 'Waiting for camera diagnostics. No connection has been assumed.'}</p></section>
+    ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl><p className="fine">{camera?.message ?? 'Waiting for camera diagnostics. No connection has been assumed.'}</p></details>
   </div></div>
 }

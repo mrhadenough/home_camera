@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import http.client
 import math
+import logging
 import re
 import secrets
 import socket
@@ -41,6 +42,7 @@ MAX_BODY = 1024 * 1024
 # The server still stops at the requested duration; never accept an unbounded or
 # multi-second camera-side fallback when Stop packets cannot get through.
 MAX_CAMERA_TIMEOUT = 1.0
+logger = logging.getLogger(__name__)
 
 
 class OnvifUnavailable(RuntimeError):
@@ -49,6 +51,14 @@ class OnvifUnavailable(RuntimeError):
 
 class OnvifBusy(OnvifUnavailable):
     """A move or probe is already in progress; the operation was not queued."""
+
+
+class OnvifCancelled(OnvifUnavailable):
+    """Stop or rediscovery invalidated a movement before dispatch."""
+
+
+class OnvifDispatchExpired(OnvifUnavailable):
+    """The already-started movement's absolute send window expired."""
 
 
 @dataclass(frozen=True)
@@ -118,7 +128,8 @@ def _seconds(value: str | None) -> float:
 
 
 class OnvifClient:
-    def __init__(self, base_url: str, username: str, password: str, timeout: float = 1.5):
+    def __init__(self, base_url: str, username: str, password: str, timeout: float = 1.5,
+                 *, velocity: float = 0.3):
         try:
             parsed = urlsplit(base_url)
             if parsed.scheme not in ("http", "https") or not parsed.hostname:
@@ -128,6 +139,10 @@ class OnvifClient:
             value = float(timeout)
             if not math.isfinite(value) or value <= 0 or isinstance(timeout, bool):
                 raise ValueError
+            if (type(velocity) not in (int, float) or not math.isfinite(velocity)
+                    or not 0.1 <= velocity <= 1.0):
+                raise ValueError
+            self._velocity = float(velocity)
             if not isinstance(username, str) or not isinstance(password, str):
                 raise ValueError
             self._scheme, self._host, self._port = parsed.scheme, parsed.hostname, parsed.port
@@ -138,12 +153,25 @@ class OnvifClient:
         self._state_lock = threading.RLock()
         self._move_lock = threading.Lock()
         self._epoch = 0
+        self._stop_lock = threading.Lock()
+        self._pending_stops = 0
+        self._stop_confirmed = True
+        self._digest_challenge = ""
+        self._digest_key: tuple[str, str, str] | None = None
+        self._digest_count = 0
         self._motion: _Motion | None = None
         self._last_motion: _Motion | None = None
         self._unknown = False
         self._stop_failed = False
         self._wake: threading.Event | None = None
         self._clock_offset = 0.0
+
+    def set_velocity(self, velocity: float) -> None:
+        if type(velocity) not in (int, float) or not math.isfinite(velocity) or not 0.1 <= velocity <= 1:
+            raise ValueError("Invalid PTZ velocity")
+        with self._state_lock:
+            self._velocity = float(velocity)
+
 
     def _envelope(self, namespace: str, action: str,
                   populate=None) -> bytes:
@@ -180,7 +208,17 @@ class OnvifClient:
             raise ValueError
         def digest(value):
             return hashlib.new(name, value.encode("utf-8")).hexdigest()
-        cnonce, nc = secrets.token_hex(16), "00000001"
+        # A cached nonce must not reuse nc=1 on every command. Increment under
+        # the state lock even when a priority Stop authenticates concurrently.
+        with self._state_lock:
+            key = (realm, nonce, algorithm)
+            if key != self._digest_key:
+                self._digest_key, self._digest_count = key, 0
+            self._digest_count += 1
+            if self._digest_count > 0xffffffff:
+                raise ValueError
+            nc = f"{self._digest_count:08x}"
+        cnonce = secrets.token_hex(16)
         ha1 = digest(f"{self._username}:{realm}:{self._password}")
         if algorithm.endswith("-SESS"):
             ha1 = digest(f"{ha1}:{nonce}:{cnonce}")
@@ -292,17 +330,30 @@ class OnvifClient:
 
     def _soap(self, path: str, namespace: str, action: str, populate=None,
               *, timeout: float | None = None, guard=None) -> ET.Element:
+        started = time.monotonic()
+        failure = "transport"
         try:
-            deadline = time.monotonic() + min(self._timeout, timeout if timeout is not None else self._timeout)
+            deadline = started + min(self._timeout, timeout if timeout is not None else self._timeout)
             body = self._envelope(namespace, action, populate)
             headers = {"Content-Type": f'application/soap+xml; charset=utf-8; action="{namespace}/{action}"',
                        "Accept": "application/soap+xml", "Connection": "close"}
+            # Reuse a challenge learned by read-only discovery. Re-authenticating
+            # every step needlessly spends its short dispatch window on a 401.
+            with self._state_lock:
+                challenge = self._digest_challenge
+            if challenge:
+                headers["Authorization"] = self._digest(challenge, path)
             status, challenge, content = self._exchange(path, body, headers, deadline, guard)
             if status == 401:
                 headers["Authorization"] = self._digest(challenge, path)
                 status, _, content = self._exchange(path, body, headers, deadline, guard)
+                if status == 200:
+                    with self._state_lock:
+                        self._digest_challenge = challenge
             if status != 200:
+                failure = f"http_{status}"
                 raise ValueError
+            failure = "invalid_response"
             text = content.decode("utf-8-sig")
             if re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", text, re.IGNORECASE):
                 raise ValueError
@@ -316,9 +367,18 @@ class OnvifClient:
             if result.tag != f"{{{namespace}}}{action}Response":
                 raise ValueError
             return result
-        except OnvifUnavailable:
+        except OnvifUnavailable as error:
+            category = ("cancelled" if isinstance(error, OnvifCancelled) else
+                        "dispatch_timeout" if isinstance(error, OnvifDispatchExpired) else "unavailable")
+            logger.warning("ONVIF %s failed (%s, %.0f ms).",
+                           action, category, (time.monotonic() - started) * 1000)
             raise
-        except Exception:
+        except Exception as error:
+            if isinstance(error, TimeoutError):
+                failure = "timeout"
+            # Never log exception text, URLs, headers, XML or authentication data.
+            logger.warning("ONVIF %s failed (%s, %.0f ms).",
+                           action, failure, (time.monotonic() - started) * 1000)
             raise OnvifUnavailable("ONVIF request unavailable.") from None
 
     def probe(self) -> ProbeResult:
@@ -424,11 +484,17 @@ class OnvifClient:
         return None, "Continuous pan/tilt velocity is not supported."
 
     @contextmanager
-    def _movement_guard(self, epoch: int, deadline: float):
+    def _movement_guard(self, epoch: int, deadline: float | None = None, begin_dispatch=None):
         with self._state_lock:
-            if (self._epoch != epoch or self._unknown or self._stop_failed
-                    or time.monotonic() >= deadline):
-                raise OnvifUnavailable("Movement cancelled before dispatch.")
+            if self._epoch != epoch or self._unknown or self._stop_failed:
+                raise OnvifCancelled("Movement cancelled before dispatch.")
+            # Connection establishment is bounded by the request timeout, but is
+            # not movement. Arm the short motor watchdog immediately before the
+            # first write, not before a potentially slow TCP connection.
+            if deadline is None:
+                deadline = begin_dispatch()
+            if time.monotonic() >= deadline:
+                raise OnvifDispatchExpired("Movement dispatch deadline elapsed.")
             yield deadline
 
     def move(self, direction: str, duration_ms: int = 250) -> None:
@@ -439,6 +505,7 @@ class OnvifClient:
         if not self._move_lock.acquire(blocking=False):
             raise OnvifBusy("ONVIF operation already in progress.")
         timer = None
+        deadline = None
         motion = None
         try:
             duration = duration_ms / 1000
@@ -454,20 +521,24 @@ class OnvifClient:
                 self._epoch += 1
                 epoch = self._epoch
                 wake = self._wake = threading.Event()
-            deadline = time.monotonic() + duration
+                speed = self._velocity
             def watchdog():
                 try:
                     self._stop(motion, explicit=False, expected_epoch=epoch)
                 except OnvifUnavailable:
                     pass
-            timer = threading.Timer(duration, watchdog)
-            timer.daemon = True
-            timer.start()
+            def begin_dispatch():
+                nonlocal timer, deadline
+                deadline = time.monotonic() + duration
+                timer = threading.Timer(duration, watchdog)
+                timer.daemon = True
+                timer.start()
+                return deadline
             def movement(operation):
                 _child(operation, TPTZ, "ProfileToken", motion.profile)
                 velocity = _child(operation, TPTZ, "Velocity")
-                x = max(-0.3, motion.xmin * 0.3) if direction == "left" else min(0.3, motion.xmax * 0.3) if direction == "right" else 0.0
-                y = max(-0.3, motion.ymin * 0.3) if direction == "down" else min(0.3, motion.ymax * 0.3) if direction == "up" else 0.0
+                x = max(-speed, motion.xmin * speed) if direction == "left" else min(speed, motion.xmax * speed) if direction == "right" else 0.0
+                y = max(-speed, motion.ymin * speed) if direction == "down" else min(speed, motion.ymax * speed) if direction == "up" else 0.0
                 _child(velocity, TT, "PanTilt", x=str(x), y=str(y), space=motion.space)
                 # C200C rejects fractional syntax for integral seconds (PT1.000S).
                 # Canonicalize without changing the already bounded value.
@@ -475,8 +546,9 @@ class OnvifClient:
             # Movement duration bounds dispatch and the independent watchdog,
             # not how long a slow camera may take to acknowledge an issued call.
             self._soap(motion.path, TPTZ, "ContinuousMove", movement, timeout=self._timeout,
-                       guard=lambda: self._movement_guard(epoch, deadline))
-            wake.wait(max(0.0, deadline - time.monotonic()))
+                       guard=lambda: self._movement_guard(epoch, deadline, begin_dispatch))
+            if deadline is not None:
+                wake.wait(max(0.0, deadline - time.monotonic()))
         finally:
             try:
                 if timer is not None:
@@ -495,11 +567,14 @@ class OnvifClient:
 
     def _stop(self, motion: _Motion, *, explicit: bool,
               expected_epoch: int | None = None) -> None:
+        # Invalidate pending movement immediately, even while another Stop is
+        # waiting for its acknowledgement. Never serialize Stop behind a move.
         with self._state_lock:
             if expected_epoch is not None and self._epoch != expected_epoch:
                 return
             self._epoch += 1
             epoch = self._epoch
+            self._pending_stops += 1
             self._unknown = True
             if self._wake is not None:
                 self._wake.set()
@@ -507,17 +582,30 @@ class OnvifClient:
             _child(operation, TPTZ, "ProfileToken", motion.profile)
             _child(operation, TPTZ, "PanTilt", "true")
             _child(operation, TPTZ, "Zoom", "false")
-        try:
-            self._soap(motion.path, TPTZ, "Stop", stopping, timeout=self._timeout)
-        except Exception:
-            with self._state_lock:
-                self._stop_failed = True
-            raise OnvifUnavailable("Stop could not be confirmed; movement is inhibited.") from None
-        with self._state_lock:
-            if self._epoch == epoch:
-                self._unknown = False
-                if explicit:
-                    self._stop_failed = False
+        # Serialize only Stops. Otherwise an older watchdog failure can arrive
+        # after an explicit recovery and re-latch it, or overload the device.
+        with self._stop_lock:
+            try:
+                with self._state_lock:
+                    if expected_epoch is not None and self._epoch != epoch:
+                        return  # A newer Stop superseded this queued watchdog.
+                try:
+                    self._soap(motion.path, TPTZ, "Stop", stopping, timeout=self._timeout)
+                except Exception:
+                    with self._state_lock:
+                        self._stop_confirmed = False
+                        self._stop_failed = True
+                    raise OnvifUnavailable("Stop could not be confirmed; movement is inhibited.") from None
+                with self._state_lock:
+                    self._stop_confirmed = True
+                    if explicit:
+                        self._stop_failed = False
+            finally:
+                with self._state_lock:
+                    self._pending_stops -= 1
+                    # A successful reply must not reopen dispatch while another
+                    # registered Stop still needs to finish.
+                    self._unknown = self._pending_stops > 0 or not self._stop_confirmed
 
     def stop(self) -> None:
         """Bypass the move lock, invalidate pending moves, and confirm stopping.

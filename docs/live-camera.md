@@ -1,6 +1,6 @@
 # Live video, audio, snapshots and bounded pan/tilt
 
-This slice implements an opt-in live camera path. Demo remains the default. Recording, automatic tracking, motion subscriptions, home/presets, two-way talk and camera settings are not implemented.
+This slice implements an opt-in live camera path. Demo remains the default. Server recording and motion subscriptions are opt-in. Configure automatic tracking in the Tapo app.
 
 ## Discover and connect (no manual endpoint entry)
 
@@ -85,7 +85,7 @@ The player:
 - Starts muted and marks **Live** only after decoded video is actually playing.
 - Offers explicit Unmute/Mute when audio is negotiated. The private gateway can convert G.711 audio to AAC through FFmpeg while retaining native H.264 video.
 - Downloads **Snapshot** as a JPEG of the currently displayed frame, not a server recording or separate camera snapshot request.
-- Has manual reconnect and camera diagnostics refresh. There is no periodic page/firewall polling. Pending MSE data and retained history are bounded; navigation/logout releases the socket and object URLs.
+- Has manual reconnect and camera diagnostics refresh. Unavailable PTZ discovery gets at most three automatic status retries (after 2.5, 5 and 10 seconds); successful, unsupported and unconfigured states do not poll. No movement is retried automatically. Pending MSE data and retained history are bounded; navigation/logout releases the socket and object URLs.
 
 The gateway shares camera connections across viewers. The API limits simultaneous relays to four. RTSP resources, ESP32 throughput, codec compatibility and multiple-viewer behavior still need testing on the actual device.
 
@@ -93,9 +93,24 @@ The gateway shares camera connections across viewers. The API limits simultaneou
 
 ONVIF discovery reads device identity, media/PTZ capabilities, profile, velocity ranges, timeout range and, when available, device UTC time for WS-Security clock alignment. It never sets the clock, moves, calibrates, reboots or changes settings. Discovered service addresses are rewritten onto the configured origin for NAT; unsafe paths, redirects, XML entities and oversized responses are rejected.
 
+A refresh used to be necessary after transient discovery failure because failures were cached for 30 seconds and the page never retried a valid-but-unavailable response. Failed probes now have a two-second cache, and the UI makes bounded recovery requests. A busy probe preserves known capability state. Discovery stays separate from movement commands, so a delayed probe cannot queue a move after Stop.
+
 Directional controls are enabled only when the camera advertises suitable velocity space and a valid camera-side timeout no longer than **1 second**. Each click requests one low-speed **250 ms** pulse. The independent server Stop watchdog and final Stop still use the requested step duration; the camera Timeout is the greater of that duration and the camera's advertised minimum, rounded upward to milliseconds. The rounded value must stay within the advertised maximum and the one-second safety cap. Thus this C200C receives a one-second fallback timeout, not an unsupported 250 ms timeout or its ten-minute maximum. If Stop cannot reach the camera, movement may last up to the fallback timeout; physical stopping is not guaranteed by software. Concurrent moves are rejected, not queued; Stop is prioritized and invalidates pending dispatches. A failed Stop inhibits more movement until a successful explicit Stop. The last-known Stop target is retained when rediscovery fails.
 
 The API requires a console session, exact Origin and CSRF token for commands, including when console password entry is disabled. Stop acceptance is a protocol acknowledgement, not independent proof of physical stopping. No client can guarantee a stop through power, network or camera failure. Keep the mechanism clear and observe the camera when using directional controls. Actual bounded movement commands were sent only during explicitly authorized debugging; no more were sent after the operator reported high-pitched noises.
+
+### Uncertain movement and unusual motor sound
+
+“Movement status is uncertain” is a conservative command-error state, not a sensor reading. A move can execute even if its acknowledgement is lost or late; either automatic Stop can also fail to acknowledge. A failed watchdog Stop remains latched even if the final automatic Stop succeeds: explicit successful Stop is required before another move. Do not remove that safeguard merely because movement looked short.
+
+The UI includes the HTTP status when available. API logs identify the failing ONVIF operation, safe category (`http_500`, `timeout`, `transport`, `invalid_response`, `cancelled`, `dispatch_timeout` or `unavailable`) and elapsed milliseconds, without logging response bodies, credentials or addresses. Inspect logged failures with `docker compose logs --tail=100 api`. The old `cancelled_or_timed_out` category grouped distinct failures. A 440 ms connection can exhaust the old pre-connection 250 ms deadline; the watchdog now starts at actual dispatch instead. Every authentication retry remains Stop-guarded. See [the reproduction and source investigation](ptz-research.md). Rebuild/restart the deployed app (`make up`) when ready; the acoustic cause is still unverified.
+
+Commands default to normalized velocity ±0.3 and abrupt 250 ms pulses, not a verified match for the official app's drive profile. **Settings → Pan & tilt speed** offers 0.1–1.0, applied to subsequent steps without changing Stop/time bounds. This is not a quiet-mode switch; the default was not increased. Thingino's related-camera SPI driver reports a quiet SPWM mode, but stock ONVIF exposes no such drive-mode register. Stop repeated directional testing if sound is abnormal; do not extend pulses or run calibration/firmware changes automatically. No movement was sent while adding these changes.
+
+## Optional recording and native event history
+
+Manual capture/history, retention, authenticated ready-file playback/download/deletion and default-off PullPoint events are implemented. Use Settings for recording availability, native events, motion clips, and limits; see [recordings and events](recordings-events.md). Configuring a live stream alone never starts capture or arms motion clips.
+
 
 ## Authentication and network boundaries
 

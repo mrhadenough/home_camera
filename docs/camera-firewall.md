@@ -1,6 +1,6 @@
 # Camera Internet access control
 
-The optional **Settings → Camera Internet firewall** card controls the camera's IPv4 firewall block on an ESP32 NAT Router (v2.5.0 page format). It is independent of [live video and ONVIF controls](live-camera.md); local RTSP/PTZ does not require opening camera Internet access. Server recording, motion subscriptions and tracking remain unimplemented.
+The optional **Settings → Camera Internet firewall** card controls the camera's IPv4 firewall block on an ESP32 NAT Router (v2.5.0 page format). It is independent of [live video and ONVIF controls](live-camera.md); local RTSP/PTZ does not require opening camera Internet access. [Server recording and native event history](recordings-events.md) are controlled separately in Settings; events and automatic motion clips start off and never move the camera.
 
 ## Configure on the server
 

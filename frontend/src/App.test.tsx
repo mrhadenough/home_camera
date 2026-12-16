@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
-import { camera, liveCamera, response, responses } from './test-fixtures'
+import { camera, liveCamera, recording, recordingStatus, response, responses } from './test-fixtures'
 import { giveVideoFrames, MockMediaSource, MockSocket, mockStreamingBrowser } from './live-test-fixtures'
 
 let overrides: Record<string, () => Response | Promise<Response>>
@@ -135,7 +135,9 @@ describe('Camera console', () => {
     await openConsole()
     expect(screen.getByRole('region', { name: 'Offline video placeholder' })).toHaveTextContent('not a live feed')
     expect(screen.getAllByText('Unknown')).toHaveLength(7)
-    for (const name of ['Start recording', 'Snapshot', 'Audio', 'Tilt up', 'Pan left', 'Stop', 'Pan right', 'Tilt down', 'Auto tracking']) {
+    expect(screen.getByRole('button', { name: 'Start recording' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Start recording' })).toHaveAccessibleDescription(/Server recording and storage are not configured/)
+    for (const name of ['Snapshot', 'Audio', 'Tilt up', 'Pan left', 'Stop', 'Pan right', 'Tilt down', 'Auto tracking']) {
       const button = screen.getByRole('button', { name })
       expect(button).toBeDisabled()
       expect(button).toHaveAccessibleDescription('Not probed: no hardware adapter configured.')
@@ -153,7 +155,7 @@ describe('Camera console', () => {
     expect(screen.getByRole('button', { name: 'History' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByText('No recordings yet')).toBeInTheDocument()
     expect(screen.getByText('No events to show')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Start recording' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Refresh recordings' })).toBeEnabled()
     await user.click(screen.getByRole('button', { name: 'Settings' }))
     expect(screen.getByRole('heading', { name: 'Settings & diagnostics' })).toBeInTheDocument()
     expect(screen.getByText('OK · demo API only')).toBeInTheDocument()
@@ -233,7 +235,7 @@ describe('Camera console', () => {
     overrides['/api/health'] = () => response({ status: 'ok', mode: 'live' })
     const user = userEvent.setup()
     await openConsole()
-    expect(screen.getByText('Live mode · Camera configured')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Camera configuration notice')).not.toBeInTheDocument()
     expect(screen.queryByText('Demo mode · No camera connected')).not.toBeInTheDocument()
     expect(MockSocket.instances).toHaveLength(1)
     act(() => { MockMediaSource.instances[0].open(); MockSocket.instances[0].negotiate() })
@@ -260,5 +262,97 @@ describe('Camera console', () => {
     try { await act(async () => { vi.advanceTimersByTime(60000) }) } finally { vi.useRealTimers() }
     expect(fetchMock).toHaveBeenCalledTimes(afterSettings)
   })
+
+  it('reports server-armed motion clips in live mode without enabling tracking', async () => {
+    const user = userEvent.setup()
+    overrides['/api/system'] = () => response({ mode: 'live', camera_configured: true, recording_armed: true, storage: { configured: true }, version: 'test' })
+    await openConsole()
+    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    expect(screen.getByText('Recording armed').nextElementSibling).toHaveTextContent('Yes · motion clips armed · server reported')
+    expect(await screen.findByRole('checkbox', { name: 'Record on motion' })).toBeInTheDocument()
+    expect(screen.getByText(/Auto tracking and person detection are camera-side/)).toBeInTheDocument()
+  })
+
+  it('loads the recording library again on History entry and reports configured storage without arming automatic recording', async () => {
+    const user = userEvent.setup()
+    overrides['/api/recording'] = () => response(recordingStatus)
+    overrides['/api/system'] = () => response({ ...responses['/api/system'] as object, storage: { configured: true } })
+    await openConsole()
+    expect(screen.getByRole('button', { name: 'Start recording' })).toBeEnabled()
+    overrides['/api/recordings'] = () => response({ items: [recording], source: 'server' })
+    await user.click(screen.getByRole('button', { name: 'History' }))
+    expect(await screen.findByText('Manual · ready')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    expect(screen.getByText('Configured · server reported')).toBeInTheDocument()
+    expect(screen.getByText('Recording armed').nextElementSibling).toHaveTextContent('No · motion clips not armed')
+    expect(await screen.findByText('4.0 KiB')).toBeInTheDocument()
+    expect(screen.getByText('Recording storage configured').nextElementSibling).toHaveTextContent('Yes')
+  })
+
+  it.each(['/api/recording', '/api/recordings'])('offers passwordless reconnection after %s refuses the session', async endpoint => {
+    overrides['/api/session'] = () => response({ authenticated: true, csrf_token: 'csrf', auth_disabled: true })
+    overrides[endpoint] = () => response({ detail: 'secret' }, 403)
+    render(<App />)
+    await screen.findByRole('heading', { name: 'Session ended' })
+    expect(screen.queryByLabelText('Password')).not.toBeInTheDocument()
+    expect(document.body).not.toHaveTextContent('secret')
+    expect(fetchMock.mock.calls.filter(([url]) => url === '/api/session')).toHaveLength(1)
+  })
+
+  it.each([true, false])('recovers unavailable PTZ automatically (recovery succeeds: %s) without moving or polling forever', async succeeds => {
+    mockStreamingBrowser()
+    const unavailable = { ...liveCamera, capabilities: liveCamera.capabilities.map(c => c.id === 'ptz' ? { ...c, state: 'temporarily_unavailable' } : c) }
+    let calls = 0
+    overrides['/api/camera'] = () => response(++calls > 1 && succeeds ? liveCamera : unavailable)
+    vi.useFakeTimers()
+    try {
+      render(<App />)
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      expect(screen.getByRole('button', { name: 'Pan left' })).toBeDisabled()
+      for (const delay of [2500, 5000, 10000, 60000]) {
+        await act(async () => { await vi.advanceTimersByTimeAsync(delay) })
+      }
+      expect(screen.getByRole('button', { name: 'Pan left' }).hasAttribute('disabled')).toBe(!succeeds)
+      expect(calls).toBe(succeeds ? 2 : 4)
+      expect(fetchMock.mock.calls.some(([url]) => url === '/api/ptz')).toBe(false)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('continues bounded discovery recovery after a failed HTTP retry', async () => {
+    mockStreamingBrowser()
+    let calls = 0
+    overrides['/api/camera'] = () => {
+      calls++
+      if (calls === 2) return response({}, 502)
+      return response(calls > 2 ? liveCamera : { ...liveCamera, capabilities: liveCamera.capabilities.map(c => c.id === 'ptz' ? { ...c, state: 'temporarily_unavailable' } : c) })
+    }
+    vi.useFakeTimers()
+    try {
+      render(<App />)
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(2500) })
+      expect(screen.getByRole('button', { name: 'Pan left' })).toBeDisabled()
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+      expect(screen.getByRole('button', { name: 'Pan left' })).toBeEnabled()
+      await act(async () => { await vi.advanceTimersByTimeAsync(60000) })
+      expect(calls).toBe(3)
+      expect(fetchMock.mock.calls.some(([url]) => url === '/api/ptz')).toBe(false)
+    } finally { vi.useRealTimers() }
+  })
+
+
+  it('cancels scheduled camera recovery on unmount', async () => {
+    mockStreamingBrowser()
+    overrides['/api/camera'] = () => response({ ...liveCamera, capabilities: liveCamera.capabilities.map(c => c.id === 'ptz' ? { ...c, state: 'temporarily_unavailable' } : c) })
+    vi.useFakeTimers()
+    try {
+      const view = render(<App />)
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      view.unmount()
+      await act(async () => { await vi.advanceTimersByTimeAsync(60000) })
+      expect(fetchMock.mock.calls.filter(([url]) => url === '/api/camera')).toHaveLength(1)
+    } finally { vi.useRealTimers() }
+  })
+
 
 })

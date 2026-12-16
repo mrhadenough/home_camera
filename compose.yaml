@@ -24,6 +24,16 @@ services:
       ESP32_ROUTER_PASSWORD_FILE: /run/secrets/router_password
       APP_PASSWORD_HASH_FILE: /run/secrets/console_password_hash
       APP_DATABASE: /data/console.sqlite3
+      # Operator feature switches and recording policy are persisted by Settings UI.
+      RECORDING_DIRECTORY: ${RECORDING_DIRECTORY:-/data/recordings}
+      # Legacy values seed the first UI preferences only; saved UI values win.
+      PTZ_VELOCITY: ${PTZ_VELOCITY:-0.3}
+      ONVIF_EVENTS_ENABLED: ${ONVIF_EVENTS_ENABLED:-0}
+      MOTION_RECORDING_ENABLED: ${MOTION_RECORDING_ENABLED:-0}
+      RECORDING_MAX_SECONDS: ${RECORDING_MAX_SECONDS:-300}
+      RECORDING_STORAGE_MAX_BYTES: ${RECORDING_STORAGE_MAX_BYTES:-2147483648}
+      RECORDING_MIN_FREE_BYTES: ${RECORDING_MIN_FREE_BYTES:-268435456}
+      RECORDING_RETENTION_DAYS: ${RECORDING_RETENTION_DAYS:-7}
     secrets:
       - console_password_hash
       - router_password
@@ -35,6 +45,8 @@ services:
       - /tmp:size=16m,mode=1777
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    # Graceful capture stop and media validation are bounded; allow time to reap FFmpeg.
+    stop_grace_period: 35s
     restart: unless-stopped
     networks: [control, camera_access]
     healthcheck:

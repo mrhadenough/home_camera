@@ -6,6 +6,7 @@ import time
 from .camera import CameraStatus, Capability, CapabilityState, DemoCamera
 from .camera_config import CameraAccount
 from .config import Settings
+from .onvif import OnvifBusy
 
 
 class CameraUnavailable(Exception):
@@ -18,7 +19,8 @@ class LiveCamera:
         self.onvif = None
         if self.account.onvif_url:
             from .onvif import OnvifClient
-            self.onvif = OnvifClient(self.account.onvif_url, self.account.username, self.account.password)
+            self.onvif = OnvifClient(self.account.onvif_url, self.account.username, self.account.password,
+                                     velocity=settings.ptz_velocity)
         self.lock = threading.Lock()
         self.probe_lock = threading.Lock()
         self.probe_deadline = 0.0
@@ -33,14 +35,18 @@ class LiveCamera:
         with self.probe_lock:
             if time.monotonic() < self.probe_deadline:
                 return
-            self.probe_deadline = time.monotonic() + 30
             try:
                 self.identity = self.onvif.probe()
                 self.probe_failed = False
+                self.probe_deadline = time.monotonic() + 30
+            except OnvifBusy:
+                # A status refresh must not erase known PTZ support during a move.
+                self.probe_deadline = time.monotonic() + 2
             except Exception:
                 # Device/library errors must not leak XML, addresses or credentials.
                 self.identity = None
                 self.probe_failed = True
+                self.probe_deadline = time.monotonic() + 2
 
     def stream_open(self):
         with self.lock:
@@ -88,8 +94,8 @@ class LiveCamera:
         else:
             set_cap("ptz", CapabilityState.SUPPORTED if self.identity.ptz_supported else CapabilityState.UNSUPPORTED,
                     self.identity.ptz_reason)
-        set_cap("manual_recording", CapabilityState.UNSUPPORTED, "Server recording is not implemented yet.")
-        set_cap("motion_events", CapabilityState.UNKNOWN, "Motion subscriptions are not implemented yet.")
+        set_cap("manual_recording", CapabilityState.UNSUPPORTED, "Configure console recording storage to enable manual capture.")
+        set_cap("motion_events", CapabilityState.UNKNOWN, "Enable native ONVIF events in Settings; motion clips have a separate switch.")
         set_cap("auto_tracking", CapabilityState.UNKNOWN, "Tracking settings have not been probed; no toggle is implemented.")
         return CameraStatus(mode="live", connection="online" if viewers and video_seen else "configured",
                             hardware_verified=False, model=self.device_field("model"),

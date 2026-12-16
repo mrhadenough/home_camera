@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import LiveCamera from './LiveCamera'
-import { camera, liveCamera, response, session } from './test-fixtures'
+import { camera, disabledRecordingStatus, liveCamera, response, session } from './test-fixtures'
 import { giveVideoFrames, MockMediaSource, MockSocket, mockStreamingBrowser } from './live-test-fixtures'
 import type { Camera } from './api'
 
@@ -10,7 +10,7 @@ let fetchMock: ReturnType<typeof vi.fn<typeof fetch>>
 beforeEach(() => {
   mockStreamingBrowser()
   fetchMock = vi.fn<typeof fetch>(async (_url, init) => response({ status: 'accepted', action: JSON.parse(String(init?.body)).action, message: 'Accepted' }))
-  vi.stubGlobal('fetch', fetchMock)
+  vi.stubGlobal('fetch', (url: RequestInfo | URL, init?: RequestInit) => String(url) === '/api/recording' ? Promise.resolve(response(disabledRecordingStatus)) : fetchMock(url, init))
 })
 function open(value: Camera = liveCamera) {
   const expired = vi.fn()
@@ -151,13 +151,16 @@ describe('live camera view', () => {
     open()
     let finish: ((value: Response) => void) | undefined
     fetchMock.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const duration = screen.getByLabelText('Step duration')
+    expect(duration).toHaveValue('250')
+    await user.selectOptions(duration, '100')
     const left = screen.getByRole('button', { name: 'Pan left' })
     fireEvent.pointerDown(left)
     expect(fetchMock).not.toHaveBeenCalled()
     fireEvent.pointerUp(left)
     await user.click(left)
     expect(fetchMock).toHaveBeenCalledExactlyOnceWith('/api/ptz', expect.objectContaining({
-      method: 'POST', headers: expect.objectContaining({ 'X-CSRF-Token': session.csrf_token }), body: JSON.stringify({ action: 'left', duration_ms: 250 }),
+      method: 'POST', headers: expect.objectContaining({ 'X-CSRF-Token': session.csrf_token }), body: JSON.stringify({ action: 'left', duration_ms: 100 }),
     }))
     expect(screen.getByRole('button', { name: 'Pan right' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Stop' })).toBeEnabled()
@@ -183,6 +186,17 @@ describe('live camera view', () => {
     expect(screen.getByRole('button', { name: 'Pan left' })).toBeEnabled()
   })
 
+  it.each([502, 503])('shows HTTP %s without exposing server details or clearing the movement lockout', async status => {
+    const user = userEvent.setup()
+    open()
+    fetchMock.mockResolvedValueOnce(response({ detail: 'secret camera address' }, status))
+    await user.click(screen.getByRole('button', { name: 'Pan left' }))
+    expect(screen.getByRole('alert')).toHaveTextContent(`Command failed (HTTP ${status}). Movement status is uncertain`)
+    expect(document.body).not.toHaveTextContent('secret camera address')
+    expect(screen.getByRole('button', { name: 'Pan right' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeEnabled()
+  })
+
   it('expires a PTZ session on HTTP 401 without leaking server text', async () => {
     const user = userEvent.setup()
     const { expired } = open()
@@ -190,5 +204,25 @@ describe('live camera view', () => {
     await user.click(screen.getByRole('button', { name: 'Stop' }))
     expect(expired).toHaveBeenCalledOnce()
     expect(document.body).not.toHaveTextContent('secret')
+  })
+  it('uses fixed CSS zoom classes only while playing, resets on reconnect and snapshots full-frame without camera requests', async () => {
+    const user = userEvent.setup()
+    open(); negotiate()
+    const zoom = screen.getByLabelText('Browser digital zoom')
+    expect(zoom).toBeDisabled()
+    const video = playFrames()
+    for (const [value, className] of [['1.5', 'zoom-1-5'], ['2', 'zoom-2'], ['3', 'zoom-3'], ['1', 'zoom-1']]) {
+      await user.selectOptions(zoom, value)
+      expect(video).toHaveClass(className)
+    }
+    expect(video.parentElement).toHaveClass('video-clip')
+    expect(screen.getByRole('button', { name: 'Snapshot' })).toHaveAccessibleDescription(/full, unzoomed/)
+    expect(document.querySelector('[style]')).toBeNull()
+    expect(fetchMock).not.toHaveBeenCalled()
+    await user.selectOptions(zoom, '3')
+    await user.click(screen.getByRole('button', { name: 'Reconnect video' }))
+    expect(zoom).toHaveValue('1')
+    expect(zoom).toBeDisabled()
+    expect(video).toHaveClass('zoom-1')
   })
 })

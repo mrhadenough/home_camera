@@ -1,6 +1,6 @@
 # Implementation plan
 
-**Current phase: opt-in live implementation; hardware acceptance pending.** Authentication, demo/live UI, MSE video/audio, browser snapshots, bounded ONVIF pan/tilt and optional ESP32 firewall controls are implemented. Synthetic go2rtc/FFmpeg and browser checks are available. No authenticated stream or physical motor action has been verified on the actual C200C. Milestone 0's hardware gate and milestone 1's production/hardware acceptance remain open. See [live setup](live-camera.md) and [validation status](validation.md).
+**Current phase: manual/motion recording, native events and persistent runtime settings implemented; hardware acceptance pending.** Authentication, demo/live UI, MSE video/audio, browser snapshots/digital zoom, bounded ONVIF pan/tilt and optional ESP32 firewall controls are implemented. The minimal UI keeps all implemented features accessible, with advanced diagnostics collapsed. Settings controls recording availability, events, motion arming, PTZ speed and recording policy without restarting. The operator confirms real video/audio; unusual motor sound and new features still need acceptance. Camera-side tracking/settings and experimental talk/SD features remain open. See [recording/events](recordings-events.md), [PTZ research](ptz-research.md) and [validation status](validation.md).
 
 ## 0. Validate the actual camera
 
@@ -32,6 +32,8 @@ With explicit operator participation, test bounded pan/tilt and tracking-toggle 
 
 ## 2. Manual recording and server history
 
+**Implemented offline:** manual coordinator, fixed private gateway FFmpeg capture, separate SQLite metadata, bounded shutdown/size/duration, FFprobe validation, interrupted-startup reconciliation, age/size/free-space retention, authenticated Range playback/download, strict confirmed deletion, local date/state UI filters and storage diagnostics. Synthetic native AAC and G.711-to-AAC recordings decode successfully. **Still open:** thumbnails, larger-library pagination and actual Docker/camera/browser recording acceptance. Recording remains disabled until storage is explicitly configured.
+
 - Add the recording coordinator, FFmpeg supervisor, SQLite migrations and persistent volumes.
 - Implement start/stop, finalization, thumbnails, date/reason filters, player, download and confirmed deletion.
 - Add HTTP Range playback, age/size/free-space retention and startup reconciliation.
@@ -41,6 +43,8 @@ With explicit operator participation, test bounded pan/tilt and tracking-toggle 
 
 ## 3. Native motion events and automatic clips
 
+
+**Implemented offline:** one opt-in PullPoint worker, lease renewal, bounded backoff/cleanup, safe NAT subscription addressing, conservative motion normalization, duplicate coalescing, bounded persisted history and UI health/history. **Not implemented:** pre/post-roll buffers, clip extension or fallback analysis. Real event topics, trigger/end timing and reconnection behavior are unverified; motion clips are separately opt-in.
 - Add one ONVIF event consumer with lease renewal, reconnect/backoff and event normalization.
 - Add visible arm/disarm state and configurable pre-roll, post-roll, event merging and maximum clip length.
 - Show event source, last event time and subscription health separately from camera connectivity.
@@ -85,7 +89,7 @@ compose.yaml          Authenticated edge, API and private gateway deployment
 
 ## Open decisions
 
-1. Exact C200C hardware version and firmware build — needed for capability validation.
+1. Reconfirm current firmware/region if changed; earlier authenticated ONVIF reported C200C hardware 5.0 and the firmware documented in validation notes.
 2. Storage budget/retention — needed before automatic recording is armed.
 3. Current microSD/Tapo Care use — check camera resource conflicts.
 4. LAN-only versus VPN access and intended browsers — determines network and playback validation.

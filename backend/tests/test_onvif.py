@@ -11,7 +11,7 @@ import pytest
 
 from camera_console.onvif import (
     MAX_BODY, SOAP, TDS, TPTZ, TRT, TT, WSSE, WSU,
-    OnvifBusy, OnvifClient, OnvifUnavailable,
+    OnvifBusy, OnvifCancelled, OnvifClient, OnvifDispatchExpired, OnvifUnavailable,
 )
 
 
@@ -139,6 +139,111 @@ def test_moves_are_low_velocity_bounded_and_always_stopped(rig, direction, axis,
     assert http.calls[-1][0] == "Stop"
 
 
+@pytest.mark.parametrize("speed", [0.1, 0.3, 0.5, 1.0])
+def test_explicit_velocity_profile_keeps_step_and_camera_timeout_bounds(rig, speed):
+    client, http = rig
+    client = OnvifClient("http://router.invalid:2020/onvif/device_service", "user", "private-password", velocity=speed)
+    client._exchange = http.exchange
+    http.payloads["GetConfigurationOptions"] = http.payloads["GetConfigurationOptions"].replace("<tt:Min>PT0S", "<tt:Min>PT1S")
+    client.probe()
+    client.move("left", 100)
+    body = ET.fromstring(next(c[2] for c in http.calls if c[0] == "ContinuousMove"))
+    velocity = body.find(f".//{{{TT}}}PanTilt")
+    assert float(velocity.get("x")) == -speed and float(velocity.get("y")) == 0
+    assert body.findtext(f".//{{{TPTZ}}}Timeout") == "PT1S"
+    assert http.calls[-1][0] == "Stop"
+
+
+@pytest.mark.parametrize("speed", [0, -0.3, 0.099, 1.001, float("nan"), float("inf"), True, "0.5", None])
+def test_invalid_velocity_profiles_fail_before_any_network_request(speed):
+    with pytest.raises(ValueError, match="Invalid ONVIF configuration"):
+        OnvifClient("http://router.invalid:2020/onvif/device_service", "user", "private-password", velocity=speed)
+
+
+
+def test_slow_connect_does_not_spend_motor_duration_before_first_dispatch(rig):
+    client, http = rig
+    client.probe()
+    dispatched_at, stopped_at = [], []
+    http.before_move_guard = lambda: time.sleep(0.44)  # Operator's observed failure latency.
+    exchange = http.exchange
+    def timed(path, body, headers, deadline, guard=None):
+        action = ET.fromstring(body).find(f"{{{SOAP}}}Body")[0].tag
+        result = exchange(path, body, headers, deadline, guard)
+        (dispatched_at if action.endswith("ContinuousMove") else stopped_at).append(time.monotonic())
+        return result
+    client._exchange = timed
+    started = time.monotonic()
+    client.move("left", 250)
+    assert dispatched_at[0] - started >= 0.4
+    assert 0.15 <= stopped_at[0] - dispatched_at[0] < 0.7
+    assert len([c for c in http.calls if c[0] == "ContinuousMove"]) == 1
+    assert not client._stop_failed and not client._unknown
+
+
+def test_stop_during_connection_prevents_any_late_movement(rig):
+    client, http = rig
+    client.probe()
+    def connect():
+        client.stop()
+        time.sleep(0.3)
+    http.before_move_guard = connect
+    with pytest.raises(OnvifCancelled):
+        client.move("left", 250)
+    assert not http.move_sent.is_set()
+    assert http.stop_seen.is_set()
+
+
+def test_discovery_digest_is_reused_before_movement_dispatch(rig, monkeypatch):
+    client, http = rig
+    challenges = []
+    def challenged(path, body, headers, deadline, guard=None):
+        if "Authorization" not in headers:
+            challenges.append(path)
+            with guard() if guard else nullcontext():
+                pass
+            return 401, 'Digest realm="camera", nonce="test-nonce", qop="auth", algorithm=MD5', b""
+        return http.exchange(path, body, headers, deadline, guard)
+    monkeypatch.setattr(client, "_exchange", challenged)
+    client.probe()
+    client.move("left", 100)
+    assert len(challenges) == 1  # Read-only discovery, not every move and Stop.
+    assert all("Authorization" in c[3] for c in http.calls)
+    assert all("private-password" not in c[3]["Authorization"] for c in http.calls)
+
+
+def test_cached_digest_nonce_count_increments_and_resets_only_for_a_new_challenge(rig):
+    client, _ = rig
+    challenge = 'Digest realm="camera", nonce="test-nonce", qop="auth", algorithm=MD5'
+    first = client._digest(challenge, "/onvif/device_service")
+    second = client._digest(challenge, "/onvif/ptz_service")
+    third = client._digest(challenge, "/onvif/ptz_service")
+    assert "nc=00000001" in first and "nc=00000002" in second and "nc=00000003" in third
+    assert "nc=00000001" in client._digest(challenge.replace("test-nonce", "new-nonce"), "/onvif/ptz_service")
+    assert all("private-password" not in value for value in (first, second, third))
+
+
+
+def test_expired_digest_retry_cannot_dispatch_after_stop(rig, monkeypatch):
+    client, http = rig
+    client.probe()
+    client._digest_challenge = 'Digest realm="camera", nonce="old", qop="auth"'
+    def challenged(path, body, headers, deadline, guard=None):
+        action = ET.fromstring(body).find(f"{{{SOAP}}}Body")[0].tag
+        if action.endswith("ContinuousMove"):
+            # Authentication refused the first packet; do not model it as applied.
+            with guard():
+                pass
+            client.stop()
+            return 401, 'Digest realm="camera", nonce="new", qop="auth"', b""
+        return http.exchange(path, body, headers, deadline, guard)
+    monkeypatch.setattr(client, "_exchange", challenged)
+    with pytest.raises(OnvifCancelled):
+        client.move("left", 100)
+    assert not http.move_sent.is_set()
+
+
+
 def test_ambiguous_move_failure_still_sends_stop_without_retrying_move(rig):
     client, http = rig
     client.probe()
@@ -147,6 +252,83 @@ def test_ambiguous_move_failure_still_sends_stop_without_retrying_move(rig):
         client.move("left", 100)
     assert [c[0] for c in http.calls].count("ContinuousMove") == 1
     assert http.calls[-1][0] == "Stop"
+
+
+def test_overlapping_stops_serialize_and_explicit_recovery_cannot_be_undone_by_old_failure(rig, monkeypatch):
+    client, http = rig
+    client.probe()
+    entered, release = threading.Event(), threading.Event()
+    calls, errors = [], []
+    exchange = http.exchange
+    def stops(path, body, headers, deadline, guard=None):
+        if b"Stop" in body:
+            calls.append(threading.current_thread().name)
+            if len(calls) == 1:
+                entered.set()
+                assert release.wait(1)
+                raise TimeoutError("old watchdog acknowledgement lost")
+        return exchange(path, body, headers, deadline, guard)
+    monkeypatch.setattr(client, "_exchange", stops)
+    def automatic():
+        try:
+            client._stop(client._motion, explicit=False)
+        except OnvifUnavailable as error:
+            errors.append(error)
+    automatic_stop = threading.Thread(target=automatic, name="watchdog")
+    explicit_stop = threading.Thread(target=client.stop, name="explicit")
+    automatic_stop.start()
+    assert entered.wait(1)
+    explicit_stop.start()
+    try:
+        until = time.monotonic() + 1
+        while client._pending_stops < 2 and time.monotonic() < until:
+            time.sleep(0.001)
+        assert client._pending_stops == 2
+        assert calls == ["watchdog"]
+        with pytest.raises(OnvifUnavailable):
+            client.move("left", 100)
+    finally:
+        release.set()
+        automatic_stop.join(2)
+        explicit_stop.join(2)
+    assert not automatic_stop.is_alive() and not explicit_stop.is_alive()
+    assert len(errors) == 1 and calls == ["watchdog", "explicit"]
+    assert client._pending_stops == 0
+    assert not client._unknown and not client._stop_failed
+
+
+def test_queued_final_stop_does_not_discard_successful_explicit_recovery(rig, monkeypatch):
+    client, http = rig
+    client.probe()
+    client._stop_failed = True
+    entered, release = threading.Event(), threading.Event()
+    exchange = http.exchange
+    calls = []
+    def stops(path, body, headers, deadline, guard=None):
+        calls.append(threading.current_thread().name)
+        if len(calls) == 1:
+            entered.set()
+            assert release.wait(1)
+        return exchange(path, body, headers, deadline, guard)
+    monkeypatch.setattr(client, "_exchange", stops)
+    explicit_stop = threading.Thread(target=client.stop, name="explicit")
+    final_stop = threading.Thread(target=lambda: client._stop(client._motion, explicit=False), name="final")
+    explicit_stop.start()
+    assert entered.wait(1)
+    final_stop.start()
+    try:
+        until = time.monotonic() + 1
+        while client._pending_stops < 2 and time.monotonic() < until:
+            time.sleep(0.001)
+        assert client._pending_stops == 2 and client._unknown
+    finally:
+        release.set()
+        explicit_stop.join(2)
+        final_stop.join(2)
+    assert calls == ["explicit", "final"]
+    assert not explicit_stop.is_alive() and not final_stop.is_alive()
+    assert not client._stop_failed and not client._unknown
+
 
 
 @pytest.mark.parametrize("camera_minimum", ["PT0S", "PT1S"])
@@ -225,6 +407,39 @@ def test_untrusted_xml_redirects_and_faults_are_generic(rig, monkeypatch, conten
         client.probe()
     assert "private-password" not in str(error.value)
     assert client._motion is None
+
+
+@pytest.mark.parametrize("status,content,category", [
+    (500, b"private-password", "http_500"),
+    (200, b"private-password", "invalid_response"),
+])
+def test_failure_logs_identify_operation_without_wire_data(rig, monkeypatch, caplog, status, content, category):
+    client, _ = rig
+    monkeypatch.setattr(client, "_exchange", lambda *a, **k: (status, "", content))
+    with pytest.raises(OnvifUnavailable):
+        client._soap("/onvif/ptz_service", TPTZ, "ContinuousMove")
+    assert f"ONVIF ContinuousMove failed ({category}," in caplog.text
+    assert "private-password" not in caplog.text
+    assert "router.invalid" not in caplog.text
+
+
+@pytest.mark.parametrize("error,category", [
+    (TimeoutError("private-password"), "timeout"),
+    (OSError("private-password"), "transport"),
+    (OnvifUnavailable("private-password"), "unavailable"),
+    (OnvifCancelled("private-password"), "cancelled"),
+    (OnvifDispatchExpired("private-password"), "dispatch_timeout"),
+])
+def test_stop_failure_logs_are_safe_and_categorized(rig, monkeypatch, caplog, error, category):
+    client, _ = rig
+    def fail(*args, **kwargs):
+        raise error
+    monkeypatch.setattr(client, "_exchange", fail)
+    with pytest.raises(OnvifUnavailable):
+        client._soap("/onvif/ptz_service", TPTZ, "Stop")
+    assert f"ONVIF Stop failed ({category}," in caplog.text
+    assert "private-password" not in caplog.text
+    assert "router.invalid" not in caplog.text
 
 
 def test_http_digest_retries_once_without_plaintext_password(rig, monkeypatch):

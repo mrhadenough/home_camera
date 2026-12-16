@@ -181,7 +181,11 @@ describe('live camera contract and PTZ API', () => {
     const system = { mode: 'live', camera_configured: true, recording_armed: false, storage: { configured: false }, version: 'test' }
     fetchMock.mockResolvedValue(response(system))
     await expect(api.system()).resolves.toEqual(system)
-    for (const invalid of [{ ...system, camera_configured: false }, { ...system, recording_armed: true }, { ...system, storage: { configured: true } }]) {
+    fetchMock.mockResolvedValue(response({ ...system, recording_armed: true }))
+    await expect(api.system()).resolves.toMatchObject({ recording_armed: true })
+    fetchMock.mockResolvedValue(response({ ...system, storage: { configured: true } }))
+    await expect(api.system()).resolves.toMatchObject({ storage: { configured: true } })
+    for (const invalid of [{ ...system, camera_configured: false }, { ...system, recording_armed: 'true' }, { ...system, mode: 'demo', camera_configured: false, recording_armed: true }, { ...system, storage: { configured: 'true' } }]) {
       fetchMock.mockResolvedValue(response(invalid))
       await expect(api.system()).rejects.toThrow('No camera state has been assumed')
     }

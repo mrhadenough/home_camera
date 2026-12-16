@@ -1,0 +1,66 @@
+# Server recording, motion clips and native event history
+
+Native events and automatic motion clips are **default-off**. Server recording is available when private storage is configured, but never starts without a manual action or separately armed motion trigger. Offline tests use fake SOAP/workers and synthetic streams. Do not start the configured application as a camera-free test: its existing firewall service can restore router policy at startup.
+
+## Manual recording
+
+Open **Settings → Camera features** to control **Server recording**, **ONVIF motion events**, **Record on motion**, and pan/tilt speed. Expand **Recording limits** to choose clip length, storage budget, free-space reserve, and retention. Click **Save settings**; changes apply without restarting. Turning off recording stops the active clip. Turning off events or recording also disarms motion clips; disabling only motion triggers allows an already-running clip to finish.
+
+Preferences live in `.local/data/console.sqlite3` and survive browser/API restarts. Legacy `ONVIF_EVENTS_ENABLED`, `MOTION_RECORDING_ENABLED`, `PTZ_VELOCITY`, and recording-policy environment values seed the first preferences only; saved UI settings take precedence. Existing defaults remain 300 seconds, 2 GiB budget, 256 MiB free-space reserve, and seven days. Limit changes are rejected while a clip is active/finalizing. Lower retention/storage limits may delete older completed clips on the next maintenance pass.
+
+Compose supplies `/data/recordings` on the existing `.local/data` mount. Only its path remains deployment-controlled (`RECORDING_DIRECTORY`); it cannot be submitted through the browser. Direct API deployments must configure a private path first. The directory is created private (0700), owned by the API UID/GID; existing directories must satisfy those permissions. Paths containing symlink ancestors, unsafe database files, or another recorder's held lock are rejected. Do not point it at unrelated files. A separate `recordings.sqlite3` database is kept inside the directory.
+
+Rebuild with `make up` **when ready to reconnect the camera**. On Live view, use **Start recording**, **Stop recording**, and **Refresh recording status**. Finalization blocks a new start; only `ready` assets are playable/downloadable. Browser navigation/logout does not stop a server recording; the duration limit still applies. Restart never resumes capture. There is no pre-roll buffer.
+
+The API's FFmpeg worker consumes only the private go2rtc alias `camera` through a fixed MP4 endpoint with H.264/AAC selectors. Camera credentials and arbitrary user URLs are not accepted, returned, passed in recorder process arguments or printed in errors. Video/audio are copied, not re-encoded by this worker; the existing gateway handles audio conversion to AAC. **Saved clips contain available camera audio even when the browser live player is muted.** Demo mode cannot start capture.
+
+The supervisor bounds capture duration, output size, stalled input, shutdown and verification. It uses fragmented temporary MP4, verifies H.264 packets, optional AAC and finite duration with FFprobe, then atomically publishes the file before committing `ready`. Empty/corrupt, early-EOF, failed-worker and disk-pressure cases are not reported as completed footage. A crash leaves interrupted metadata/partials for startup reconciliation; partials are not advertised as complete videos. A successful request alone is not proof of captured footage.
+
+Retention checks maximum age, total owned media size, and minimum free disk space. It reclaims completed/non-active history oldest-first; active recordings are never deleted to make room. It can stop capture if space cannot be maintained. Filesystem accounting is sampled, not a byte-perfect hard disk reservation; FFmpeg also has an output-size cap. Completed clips may be deleted by the configured policy while nobody is using the UI. Back up ready files if they must outlive retention. Unrelated filenames are not retention targets.
+
+History identifies the source as **server**, not camera microSD/Tapo Care. It offers local-date/state filters, ready video playback with audio controls, authenticated download, and explicitly confirmed deletion. Refresh is manual/on-entry, not periodic camera polling. Thumbnails, pagination beyond the bounded listing, and camera SD history remain future work.
+
+### Private API
+
+Every route requires the existing console session. Mutations additionally require exact Origin and `X-CSRF-Token`, including in passwordless mode.
+
+- `GET /api/settings` — saved feature values and deployment availability (no credentials or addresses).
+- `PUT /api/settings` — validated complete feature values plus `If-Match` containing the revision from GET. Stale/missing revisions are rejected with 412, so another tab cannot silently re-arm a feature. Failed saves require UI reload/reconciliation before further changes. Cannot change authentication, paths, credentials, or network endpoints. Motion recording requires both events and server recording.
+
+- `GET /api/recording` — availability, lifecycle, active clip and storage limits.
+- `POST /api/recording` with `{"action":"start"}` or `{"action":"stop"}`.
+- `GET /api/recordings` — bounded library; optional `date=YYYY-MM-DD` uses UTC, `reason=manual` or `reason=motion`, `limit=1..500`. The UI's local-date filter is separate.
+- `GET /api/recordings/{32-hex-id}/media` and `/download` — ready files only, HTTP Range supported. Media remains session-protected; no storage directory is served publicly.
+- `DELETE /api/recordings/{32-hex-id}` with `{"confirm":true}` — refuses active clips and implicit/non-boolean confirmation.
+
+File serving holds an already-validated regular-file inode; symlink swaps/deletion cannot substitute another file. Held descriptors close even for invalid Range headers or disconnects. Nginx allowlists only these fixed recording routes, not arbitrary paths/gateway APIs.
+
+## Optional native ONVIF event history
+
+Enable **Settings → ONVIF motion events** and save only when intentionally testing delivery. The existing ONVIF Camera Account/2020 mapping is used; no camera credential or firewall mapping is created. Leave events off while the camera is disabled. Switching off cancels the subscription; switching back on starts a fresh consumer without restarting the API.
+
+One separate bounded client discovers the Events service, creates a PullPoint lease, pulls bounded batches, renews before expiry, and best-effort unsubscribes during shutdown/recovery. Failures back off from one to thirty seconds. Addresses reported by the camera are rewritten to the configured origin; only validated ONVIF paths/subscription identifiers/reference parameters are accepted. No redirect, environment proxy, entity expansion or arbitrary browser command channel is added. Device clock alignment is read-only. Event long-poll budgets do not extend motor command limits.
+
+`GET /api/events` reports subscription health independently of video connectivity and returns persisted server-received notifications. Known standard motion topics with recognized boolean data become active/inactive. Unknown topics/values stay `other`/`unknown`; generic events are never presented as person detection, object coordinates or tracking status. Duplicate notifications with the same topic, camera timestamp and state are coalesced. At most 1000 notifications are retained, and the API returns the newest 100. Without a usable camera timestamp, notifications remain individually recorded.
+
+History refresh is manual/on-entry. A subscribed connection does not prove that this firmware emits the expected notifications; real trigger/end timing, renewal and reconnect behavior remain to be tested. When disabled, the subscriber does not start or touch event storage. Existing event history remains on disk but is not exposed until re-enabled.
+
+## Record native motion events on the server
+
+1. Configure recording storage and retention above. In live mode, verify one manual clip plays in History.
+2. Enable **ONVIF motion events**, save, and confirm a walk through the frame produces a **motion / active** event in History. If the camera only reports unknown topics, don't assume they are people or arm automatic clips.
+3. Enable **Record on motion** and save. Trigger fresh motion, then look for a ready **motion** clip in History. Clips include available audio. To disarm, turn **Record on motion** off and save; event history can stay enabled. No restart is required.
+
+This trigger is generic motion, not person recognition. It does not send PTZ commands. For the camera to follow a subject while the server records, turn on Motion Tracking in the Tapo app. Check a walk-through clip to confirm both behaviors on your firmware. The [C200C V5 specifications](https://www.tapo.com/en/product/smart-camera/tapo-c200c/v5/) list Person Detection and On-Device Machine Learning. To check local operation, enable Person Detection in the app, select Detection Recording for microSD, and test with camera Internet blocked but LAN access intact. Check a new person-labelled event, not just a generic server clip; absence of a remote push notification does not establish that local detection stopped.
+
+## Offline verification
+
+```sh
+.venv/bin/python -m pytest backend/tests/test_recordings.py backend/tests/test_events.py -q
+FFMPEG_BIN=/absolute/path/ffmpeg .venv/bin/python -m pytest backend/tests/test_recordings.py -q
+GO2RTC_BIN=/absolute/path/go2rtc FFMPEG_BIN=/absolute/path/ffmpeg \
+  .venv/bin/python -m pytest backend/tests/test_media_pipeline.py -q
+cd frontend && npm test && npm run build
+```
+
+FFprobe must sit beside an explicitly configured FFmpeg binary. The optional pipeline uses go2rtc 1.10.0, synthetic H.264 with native AAC and G.711 converted to AAC, authenticates capture/download and decodes completed clips. No actual camera is involved. Production Docker/proxy startup and real-camera recording/events still need acceptance. FFmpeg is installed from Debian's security-updated packages during API image build; those OS packages are not covered by the Python hash lock.

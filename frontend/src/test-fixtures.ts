@@ -1,5 +1,5 @@
 import { capabilityIds } from './api'
-import type { Camera, CameraInternetStatus, Session } from './api'
+import type { Camera, CameraInternetStatus, Recording, RecordingStatus, Session } from './api'
 
 export const session: Session = { authenticated: true, csrf_token: 'test-csrf-token' }
 export const camera: Camera = {
@@ -18,11 +18,33 @@ export const cameraInternet: CameraInternetStatus = {
   configured: true, access: 'blocked', mode: 'blocked', restore_at: null, message: 'Firewall verified by server.',
 }
 
+export const recording: Recording = {
+  id: 'a'.repeat(32), state: 'ready', reason: 'manual', started_at: 1700000000, ended_at: 1700000010,
+  duration_seconds: 10, size_bytes: 4096, error: null,
+}
+export const recordingStatus: RecordingStatus = {
+  configured: true, available: true, state: 'idle', active: null, message: 'Recorder ready.', max_duration_seconds: 300,
+  storage: { configured: true, used_bytes: 4096, max_bytes: 1048576, free_bytes: 2097152, min_free_bytes: 1024, retention_days: 7 },
+}
+export const disabledRecordingStatus: RecordingStatus = {
+  ...recordingStatus, configured: false, available: false, state: 'disabled', storage: { ...recordingStatus.storage, configured: false },
+}
+
+export const featureSettings = {
+  revision: 0,
+  values: { recording_enabled: true, onvif_events_enabled: false, motion_recording_enabled: false,
+    ptz_velocity: 0.3, recording_max_seconds: 300, recording_storage_max_bytes: 2147483648,
+    recording_min_free_bytes: 268435456, recording_retention_days: 7 },
+  availability: { recording: true, events: true, ptz: true },
+}
+
 export const responses: Record<string, unknown> = {
   '/api/session': session,
   '/api/login': session,
+  '/api/settings': featureSettings,
   '/api/camera': camera,
   '/api/camera-internet': { configured: false, access: 'unknown', mode: 'not_configured', restore_at: null, message: 'Firewall not configured.' },
+  '/api/recording': disabledRecordingStatus,
   '/api/recordings': { items: [], source: 'server' },
   '/api/events': { items: [], subscription: 'not_configured' },
   '/api/system': { mode: 'demo', camera_configured: false, recording_armed: false, storage: { configured: false }, version: '0.1.0' },

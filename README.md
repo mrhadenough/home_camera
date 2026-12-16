@@ -2,7 +2,7 @@
 
 A self-hosted web interface being built for one TP-Link Tapo C200C camera: live video and audio, manual and motion-triggered recordings, recording history, pan/tilt controls, and supported camera settings.
 
-**Status: live streaming and core controls implemented.** The console supports MSE video/audio, browser-frame snapshots, bounded ONVIF pan/tilt with Stop, and optional ESP32 Internet-access controls. The operator reports visible real video; actual pan/tilt API tests returned success, changed camera-reported positions and acknowledged Stop. Independent visual/mechanical safety and real audio still need validation. Demo remains the default until camera authorization. **Server recording, tracking, motion events and advanced camera settings are not implemented.**
+**Status: live media, bounded PTZ, manual/motion recording and native event history implemented.** The operator confirms real video **and microphone audio**. Earlier PTZ tests changed camera-reported positions and acknowledged Stop, but an unusual motor pitch remains unresolved. The 440 ms dispatch-cancellation race has an offline regression/repair; no movement was sent while the camera was disabled. Recording includes available audio, retention, authenticated playback/download and confirmed deletion. Native events and automatic motion clips start off. **Settings now controls feature switches, pan/tilt speed and recording limits without restarting. Camera-side tracking, two-way talk and camera SD history remain outside console control.**
 
 ## Agreed scope
 
@@ -41,6 +41,10 @@ make camera-connect              # enter the Camera Account privately once, then
 
 Endpoints are discovered from the configured ESP32's connected-device and port-forwarding tables; no manual RTSP/ONVIF URL entry is needed. Discovery cannot retrieve the camera password: the local Camera Account is still needed once, then reused privately. ONVIF/PTZ needs a separate TCP 2020 mapping; disabling firewall rules does not create one. See [live camera discovery and control safety](docs/live-camera.md). Do not send the Camera Account password in chat.
 
+For storage limits, native event history and opt-in motion clips, see [recording/events setup and acceptance](docs/recordings-events.md). For the PTZ failure and native motor research, see [movement investigation](docs/ptz-research.md). Do not flash replacement firmware or run calibration to test motor sound automatically.
+
+The minimal UI keeps video, audio, zoom, snapshots, pan/tilt and manual recording on **Live**, recordings/events on **History**, and persistent feature switches on **Settings**. Technical diagnostics and recording limits expand on demand. A few automatic PTZ discovery retries recover transient startup failures; commands are never replayed automatically.
+
 ## Read first
 
 1. [Camera capabilities and source documentation](docs/camera-capabilities.md)
@@ -49,7 +53,7 @@ Endpoints are discovered from the configured ESP32's connected-device and port-f
 
 ## Information needed before hardware validation
 
-- Exact hardware version and firmware build (Tapo app → camera settings → device information).
+- Confirm the current hardware/firmware after any updates; earlier ONVIF identified C200C hardware 5.0 (see validation notes).
 - Whether a microSD card and/or Tapo Care are currently used.
 - Server storage budget and desired retention period.
 - Whether access is LAN-only or also needed over a VPN.

@@ -22,8 +22,37 @@ class Settings:
     camera_account_file: Path | None = None
     media_gateway_url: str = "http://media:1984"
     disable_auth: bool = False
+    recording_directory: Path | None = None
+    recording_max_seconds: int = 300
+    recording_storage_max_bytes: int = 2 * 1024**3
+    recording_min_free_bytes: int = 256 * 1024**2
+    recording_retention_days: int = 7
+    ffmpeg_binary: str = "ffmpeg"
+    ptz_velocity: float = 0.3
+    onvif_events_enabled: bool = False
+    motion_recording_enabled: bool = False
 
     def __post_init__(self) -> None:
+        if type(self.ptz_velocity) not in (int, float) or not 0.1 <= self.ptz_velocity <= 1:
+            raise ValueError("PTZ_VELOCITY must be between 0.1 and 1.0")
+        if type(self.onvif_events_enabled) is not bool:
+            raise ValueError("Invalid ONVIF events flag")
+        if type(self.motion_recording_enabled) is not bool:
+            raise ValueError("Invalid motion recording flag")
+        for name, low, high in (
+            ("recording_max_seconds", 1, 86400),
+            ("recording_storage_max_bytes", 1024 * 1024, 1024**5),
+            ("recording_min_free_bytes", 0, 1024**5),
+            ("recording_retention_days", 1, 3650),
+        ):
+            value = getattr(self, name)
+            if type(value) is not int or not low <= value <= high:
+                raise ValueError(f"Invalid {name}")
+        if self.recording_directory is not None:
+            if not isinstance(self.recording_directory, Path) or not self.recording_directory.is_absolute() or ".." in self.recording_directory.parts:
+                raise ValueError("RECORDING_DIRECTORY must be an absolute path")
+        if not isinstance(self.ffmpeg_binary, str) or not self.ffmpeg_binary or any(c in self.ffmpeg_binary for c in "\r\n\x00"):
+            raise ValueError("Invalid FFMPEG_BINARY")
         if type(self.disable_auth) is not bool:
             raise ValueError("Invalid console authentication flag")
         parsed = urlsplit(self.origin)
@@ -98,4 +127,13 @@ class Settings:
             camera_mode=os.getenv("CAMERA_MODE", "demo"),
             camera_account_file=Path(value) if (value := os.getenv("CAMERA_ACCOUNT_FILE")) else None,
             media_gateway_url=os.getenv("MEDIA_GATEWAY_URL", "http://media:1984"),
+            recording_directory=Path(value) if (value := os.getenv("RECORDING_DIRECTORY")) else None,
+            recording_max_seconds=int(os.getenv("RECORDING_MAX_SECONDS", "300")),
+            recording_storage_max_bytes=int(os.getenv("RECORDING_STORAGE_MAX_BYTES", str(2 * 1024**3))),
+            recording_min_free_bytes=int(os.getenv("RECORDING_MIN_FREE_BYTES", str(256 * 1024**2))),
+            recording_retention_days=int(os.getenv("RECORDING_RETENTION_DAYS", "7")),
+            ffmpeg_binary=os.getenv("FFMPEG_BINARY", "ffmpeg"),
+            ptz_velocity=float(os.getenv("PTZ_VELOCITY", "0.3")),
+            onvif_events_enabled=os.getenv("ONVIF_EVENTS_ENABLED", "0") == "1",
+            motion_recording_enabled=os.getenv("MOTION_RECORDING_ENABLED", "0") == "1",
         )

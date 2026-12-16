@@ -124,6 +124,7 @@ def test_passwordless_live_ptz_and_websocket_keep_existing_protections(settings,
     relay.session_interval = 0.01
     movements = []
     relay.camera.onvif = SimpleNamespace(
+        set_velocity=lambda value: None,
         probe=lambda: SimpleNamespace(model="C200C", hardware_version="5.0", firmware="fixture",
                                       ptz_supported=True, ptz_reason="fixture"),
         move=lambda direction, duration: movements.append((direction, duration)), stop=lambda: movements.append(("stop",)))

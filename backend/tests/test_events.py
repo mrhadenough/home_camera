@@ -1,0 +1,302 @@
+"""Native events against fake SOAP only. No configured camera or router requests."""
+
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+import threading
+import uuid
+import xml.etree.ElementTree as ET
+
+import pytest
+
+from camera_console.events import ACTIONS, EventClient, Events, TEV, WSNT, WSA, event_path, lease_seconds, normalize
+from camera_console.onvif import SOAP, TDS, TT, OnvifUnavailable
+
+
+def xml(text):
+    return ET.fromstring(f'<root xmlns:tev="{TEV}" xmlns:wsnt="{WSNT}" xmlns:wsa="{WSA}" xmlns:tt="{TT}" xmlns:tds="{TDS}">{text}</root>')
+
+
+def lease():
+    return f'<wsnt:CurrentTime>2026-01-01T00:00:00Z</wsnt:CurrentTime><wsnt:TerminationTime>2026-01-01T00:01:00Z</wsnt:TerminationTime>'
+
+
+def notice(topic="tns1:RuleEngine/CellMotionDetector/Motion", value="true", operation="Changed"):
+    return f'<wsnt:NotificationMessage><wsnt:Topic>{topic}</wsnt:Topic><wsnt:Message><tt:Message UtcTime="2026-01-01T00:00:00Z" PropertyOperation="{operation}"><tt:Data><tt:SimpleItem Name="IsMotion" Value="{value}"/></tt:Data></tt:Message></wsnt:Message></wsnt:NotificationMessage>'
+
+
+@pytest.fixture
+def account():
+    return SimpleNamespace(onvif_url="http://router.invalid:2020/onvif/device_service", username="fixture-user", password="fixture-password")
+
+
+@pytest.fixture
+def settings(tmp_path):
+    return SimpleNamespace(database=tmp_path / "console.sqlite3", onvif_events_enabled=True, camera_mode="live")
+
+
+class FakeClient:
+    _device_path = "/onvif/device_service"
+    def __init__(self):
+        self.calls = []
+        self.payload = notice()
+        self.service = None
+        self.fail_pull = False
+
+    def clock(self):
+        self.calls.append(("clock", None, None))
+
+    def request(self, path, namespace, action, populate=None, parameters=(), timeout=None):
+        body = ET.Element(f"{{{namespace}}}{action}")
+        if populate:
+            populate(body)
+        self.calls.append((action, path, body))
+        if action == "GetCapabilities":
+            return xml('<tds:Capabilities><tt:Events><tt:XAddr>http://camera-lan.invalid:2020/onvif/events_service</tt:XAddr></tt:Events></tds:Capabilities>')
+        if action == "CreatePullPointSubscription":
+            return xml('<tev:SubscriptionReference><wsa:Address>http://camera-lan.invalid:2020/onvif/subscription?Idx=abc-123</wsa:Address><wsa:ReferenceParameters><tt:SubscriptionID>fixture-id</tt:SubscriptionID></wsa:ReferenceParameters></tev:SubscriptionReference>' + lease())
+        if action == "Renew":
+            return xml(lease())
+        if action == "PullMessages":
+            self.service.wake.set()
+            if self.fail_pull:
+                raise OnvifUnavailable("secret camera XML")
+            return xml(self.payload)
+        return xml("")
+
+
+def service(settings, account, monkeypatch):
+    client = FakeClient()
+    result = Events(settings, account, client)
+    client.service = result
+    monkeypatch.setattr(result, "_run", lambda: None)
+    result.start()
+    result.thread.join(1)
+    return result, client
+
+
+def test_default_off_never_constructs_transport_or_opens_history(settings, account, monkeypatch):
+    settings.onvif_events_enabled = False
+    monkeypatch.setattr("camera_console.events.EventClient", lambda *_: pytest.fail("must not construct a device client"))
+    result = Events(settings, account)
+    result.start()
+    assert result.thread is None and not result.path.exists()
+    assert result.status() == {"items": [], "subscription": "not_configured",
+                               "motion_recording": {"enabled": False, "listening": False, "last_result": None}}
+    result.stop()
+
+
+def test_subscription_pull_renew_unsubscribe_and_persistent_history(settings, account, monkeypatch):
+    result, client = service(settings, account, monkeypatch)
+    clock = iter([0, 31, 31])
+    monkeypatch.setattr("camera_console.events.time.monotonic", lambda: next(clock))
+    result._cycle()
+    calls = [call[0] for call in client.calls]
+    assert calls == ["clock", "GetCapabilities", "GetEventProperties", "CreatePullPointSubscription", "Renew", "PullMessages", "Unsubscribe"]
+    pull = next(call for call in client.calls if call[0] == "PullMessages")
+    assert pull[1] == "/onvif/subscription?Idx=abc-123"
+    assert pull[2].findtext(f"{{{TEV}}}Timeout") == "PT1S"
+    assert pull[2].findtext(f"{{{TEV}}}MessageLimit") == "32"
+    status = result.status()
+    assert status["subscription"] == "subscribed"
+    assert status["items"][0]["kind"] == "motion" and status["items"][0]["state"] == "active"
+    assert "fixture-password" not in str(status) and "camera-lan.invalid" not in str(status)
+    second = Events(settings, account, FakeClient())
+    monkeypatch.setattr(second, "_run", lambda: None)
+    second.start()
+    second.thread.join(1)
+    assert second.status()["items"] == status["items"]
+    result.stop()
+    second.stop()
+
+
+def test_pull_failure_still_unsubscribes_and_does_not_fake_a_motion_event(settings, account, monkeypatch):
+    result, client = service(settings, account, monkeypatch)
+    client.fail_pull = True
+    with pytest.raises(OnvifUnavailable):
+        result._cycle()
+    assert client.calls[-1][0] == "Unsubscribe"
+    assert result.status()["items"] == []
+    result.stop()
+
+
+def test_rejected_lease_still_releases_an_already_created_subscription(settings, account, monkeypatch):
+    result, client = service(settings, account, monkeypatch)
+    request = client.request
+    def invalid_lease(path, namespace, action, *args, **kwargs):
+        response = request(path, namespace, action, *args, **kwargs)
+        if action == "CreatePullPointSubscription":
+            response.find(f"{{{WSNT}}}TerminationTime").text = "2026-01-02T00:00:00Z"
+        return response
+    monkeypatch.setattr(client, "request", invalid_lease)
+    with pytest.raises(ValueError, match="Invalid event lease"):
+        result._cycle()
+    assert client.calls[-1][0] == "Unsubscribe"
+    result.stop()
+
+
+
+@pytest.mark.parametrize("address", [
+    "http://user:pass@camera.invalid/onvif/subscription", "/admin", "/onvif/../admin", "/onvif/%2e%2e/admin",
+    "/onvif/sub?url=http%3A%2F%2Fevil.invalid", "/onvif/sub?Idx=a&Idx=b", "/onvif/sub?Idx=",
+    "/onvif/sub#fragment", "/onvif/sub\n?Idx=a", "file:///onvif/sub", "//evil.invalid/onvif/sub", None,
+])
+def test_unsafe_subscription_references_are_rejected(address):
+    with pytest.raises((ValueError, TypeError)):
+        event_path(address)
+
+
+@pytest.mark.parametrize("value,state", [("true", "active"), ("1", "active"), ("false", "inactive"), ("0", "inactive"), ("surprise", "unknown")])
+def test_only_known_motion_values_become_motion_states(value, state):
+    item = normalize(xml(notice(value=value)))[0]
+    assert item["kind"] == "motion" and item["state"] == state
+    assert len(item["id"]) == 32 and item["device_at"].endswith("Z")
+    assert normalize(xml(notice(operation="Deleted")))[0]["state"] == "unknown"
+
+
+def test_unknown_topics_are_not_person_or_tracking_inferences_and_secrets_are_dropped():
+    assert normalize(xml(notice(topic="tns1:OtherMotionWord")))[0]["kind"] == "other"
+    assert normalize(xml(notice(topic="tns1:OtherMotionWord")))[0]["state"] == "unknown"
+    assert normalize(xml(notice(topic="fixture-password")), ("fixture-password",)) == []
+    assert normalize(xml(notice(topic="x" * 513))) == []
+    assert len(normalize(xml(notice() * 100))) == 32
+
+
+def test_background_lifecycle_is_single_consumer_and_stops_cleanly(settings, account):
+    client = FakeClient()
+    result = Events(settings, account, client)
+    client.service = result
+    result.start()
+    thread = result.thread
+    result.start()
+    assert result.thread is thread
+    thread.join(2)
+    assert not thread.is_alive()
+    assert [call[0] for call in client.calls].count("CreatePullPointSubscription") == 1
+    assert client.calls[-1][0] == "Unsubscribe"
+    result.stop()
+
+
+def test_failed_subscription_uses_bounded_backoff_without_inventing_events(settings, account, monkeypatch):
+    result = Events(settings, account, FakeClient())
+    waits = []
+    class Wake:
+        def is_set(self):
+            return False
+        def wait(self, seconds):
+            waits.append(seconds)
+            return len(waits) == 3
+    result.wake = Wake()
+    def fail():
+        raise OSError("secret upstream XML")
+    monkeypatch.setattr(result, "_cycle", fail)
+    result._run()
+    assert waits == [1, 2, 4]
+    assert result.status()["subscription"] == "unavailable" and result.status()["items"] == []
+
+
+def test_duplicate_camera_notifications_are_coalesced_when_timestamp_is_known(settings, account, monkeypatch):
+    result, _ = service(settings, account, monkeypatch)
+    result._save(normalize(xml(notice() * 3)))
+    assert len(result.status()["items"]) == 1
+    result._save(normalize(xml(notice(value="false"))))
+    assert len(result.status()["items"]) == 2
+    result.stop()
+
+
+def test_optional_current_time_in_renew_response_uses_aligned_device_clock():
+    end = datetime.now(timezone.utc) + timedelta(seconds=60)
+    value = xml(f'<wsnt:TerminationTime>{end.isoformat()}</wsnt:TerminationTime>')
+    assert 58 < lease_seconds(value) <= 60
+
+
+
+def test_lease_is_bounded_and_uses_device_relative_times_not_host_clock():
+    assert lease_seconds(xml(lease())) == 60
+    with pytest.raises(ValueError):
+        lease_seconds(xml(lease().replace("00:01:00", "23:59:59")))
+    with pytest.raises(ValueError):
+        lease_seconds(xml(lease().replace("00:01:00", "00:00:00")))
+
+
+def test_wire_headers_rewrite_fixed_origin_and_preserve_safe_reference_parameters(account, monkeypatch):
+    client = EventClient(account)
+    envelopes = []
+    def exchange(path, body, headers, deadline, guard=None):
+        envelopes.append((path, ET.fromstring(body)))
+        return 200, "", f'<s:Envelope xmlns:s="{SOAP}"><s:Body><tev:PullMessagesResponse xmlns:tev="{TEV}"/></s:Body></s:Envelope>'.encode()
+    monkeypatch.setattr(client, "_exchange", exchange)
+    parameter = ET.Element(f"{{{TT}}}SubscriptionID")
+    parameter.text = "abc-123"
+    path = event_path("http://unreachable-original.invalid/onvif/sub?Idx=abc-123")
+    client.request(path, TEV, "PullMessages", parameters=[parameter])
+    header = envelopes[0][1].find(f"{{{SOAP}}}Header")
+    assert header.findtext(f"{{{WSA}}}To") == "http://router.invalid:2020/onvif/sub?Idx=abc-123"
+    assert header.findtext(f"{{{WSA}}}Action") == ACTIONS["PullMessages"]
+    assert header.find(f"{{{TT}}}SubscriptionID").get(f"{{{WSA}}}IsReferenceParameter") == "true"
+    assert client._timeout == 4.0
+    client.cancel = threading.Event()
+    client.cancel.set()
+    with pytest.raises(OnvifUnavailable):
+        client.request(path, TEV, "PullMessages")
+    assert len(envelopes) == 1
+
+
+def test_xml_entity_response_is_rejected_by_existing_transport_parser(account, monkeypatch):
+    client = EventClient(account)
+    monkeypatch.setattr(client, "_exchange", lambda *a, **k: (200, "", b'<!DOCTYPE x [<!ENTITY x "secret">]><x/>'))
+    with pytest.raises(OnvifUnavailable):
+        client.request("/onvif/events_service", TEV, "GetEventProperties")
+
+
+def test_history_is_bounded_and_disabled_on_unsafe_database(settings, account, monkeypatch, tmp_path):
+    result, _ = service(settings, account, monkeypatch)
+    result._save([{**normalize(xml(notice()))[0], "id": uuid.uuid4().hex, "device_at": None} for _ in range(1100)])
+    assert len(result.status()["items"]) == 100
+    with result.db() as db:
+        assert db.execute("SELECT count(*) FROM events").fetchone()[0] == 1000
+    result.stop()
+    other = tmp_path / "another.sqlite3"
+    result.path.unlink()
+    result.path.symlink_to(other)
+    retry = Events(settings, account, FakeClient())
+    retry.start()
+    assert retry.state == "unavailable" and not other.exists()
+    retry.stop()
+
+
+def test_motion_edges_not_history_duplicates_or_initialization(settings, account, monkeypatch):
+    settings.motion_recording_enabled = True
+    events, client = service(settings, account, monkeypatch)
+    calls = []
+    events.on_motion = lambda: calls.append('trigger') or 'busy'
+    def save(value='true', operation='Changed'):
+        batch = normalize(xml(notice(value=value, operation=operation)))
+        # Distinct received device timestamps except explicit duplicate below.
+        for event in batch:
+            event['device_at'] = None
+        events._save(batch)
+        return batch
+    save(operation='Initialized')
+    save()
+    assert calls == []
+    save('false')
+    batch = save()
+    assert calls == ['trigger']
+    events._save(batch)
+    save()
+    assert calls == ['trigger']
+    save('false')
+    save()
+    assert calls == ['trigger', 'trigger']
+    assert events.status()['motion_recording']['last_result'] == 'busy'
+    events.stop()
+
+
+def test_motion_default_off(settings, account, monkeypatch):
+    events, client = service(settings, account, monkeypatch)
+    calls = []
+    events.on_motion = lambda: calls.append(True)
+    events._save(normalize(xml(notice())))
+    assert calls == []
+    assert not events.status()['motion_recording']['enabled']
+    events.stop()

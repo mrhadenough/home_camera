@@ -4,9 +4,9 @@
 
 - **Official:** advertised by TP-Link for the cited C200C version or described in TP-Link's general protocol documentation.
 - **Upstream:** implemented/documented by a third-party project, not a guarantee for this camera.
-- **Hardware verified:** successfully tested on the user's actual camera. **Nothing is hardware verified yet.**
+- **Hardware/operator evidence:** the operator confirms real video and microphone audio. Earlier ONVIF identified C200C hardware 5.0 / firmware 1.5.7 Build 260918 Rel.63858n; authorized PTZ requests changed camera-reported positions and acknowledged Stop. This is not independent mechanical/acoustic validation. Recording/events are newly implemented and hardware-unverified; see [validation](validation.md).
 
-Exact hardware version, regional variant, and firmware build remain unknown. C200 and C200C must not be treated as interchangeable. Generic Tapo support and ONVIF Profile S conformance do not guarantee every optional feature.
+The known ONVIF identity does not independently establish region, board SoC/motor IC, or compatibility after firmware changes. C200, C210 and C200C are not interchangeable. Generic Tapo support and ONVIF Profile S conformance do not guarantee every optional feature.
 
 ## Feature matrix
 
@@ -14,9 +14,9 @@ Exact hardware version, regional variant, and firmware build remain unknown. C20
 | --- | --- | --- |
 | Live video | Official C200C specs list H.264, 1080p, RTSP and ONVIF [1]. General setup documents `stream1` and `stream2` [3]. | MVP: RTSP to a browser media gateway; inspect real codecs/profile. |
 | Listen to camera microphone | Official built-in microphone; RTSP/ONVIF video/audio streaming documented [1, 3, 4]. | MVP: listen and record audio if present; codec conversion may be needed. |
-| Server recordings and history | Application can record the live stream independently of the camera SD archive. | MVP: manual and motion clips on the Docker host. |
+| Server recordings and history | Application records the shared gateway stream independently of the camera SD archive. | Opt-in manual recording/history, Range playback, download, deletion and retention implemented; real-camera acceptance pending. Automatic motion clips remain planned. |
 | Pan and tilt | Official mechanical pan/tilt [1]; TP-Link documents ONVIF PTZ control [3, 4]. | MVP after testing the exposed movement methods; no optical zoom assumed. |
-| Motion detection notifications | Official on-device motion detection [1, 2]; TP-Link documents ONVIF event handling/detection notification troubleshooting [4]. | Prefer native ONVIF events; validate topics and reliability on actual firmware. |
+| Motion detection notifications | Official on-device motion detection [1, 2]; TP-Link documents ONVIF event handling [4]. | Opt-in native PullPoint subscription/history implemented against fake SOAP. Validate actual topics/lease behavior on this camera; events do not yet trigger clips. |
 | Automatic subject tracking | Official C200C V5 page says it follows moving subjects [2]. `pytapo` implements tracking configuration methods [5, 6]. | Camera can do the tracking itself; UI toggle requires a compatibility test. |
 | Person / baby-cry detection | Advertised in current official specs [1]. | Discover events/settings individually; not guaranteed as distinct ONVIF topics. |
 | Detection sensitivity / activity zones | Official activity zones [1, 2]; unofficial API/integration has detection controls [6, 9]. | Later, feature-gated. Do not promise arbitrary zone editing. |
@@ -24,7 +24,7 @@ Exact hardware version, regional variant, and firmware build remain unknown. C20
 | Privacy mode / privacy zones | Official V5 privacy-zone feature [2]; unofficial privacy controls [6, 9]. | Validate behavior and available settings separately. Privacy zones and disabling the stream are not the same. |
 | Speaker / two-way talk | Official camera feature [1, 2], but TP-Link says third-party ONVIF talk is unavailable [4]. go2rtc and pytapo document proprietary talk paths [5, 8]. | Experimental extension only; requires firmware, credentials, codec and HTTPS tests. |
 | SD recording list / playback / download | Official camera has microSD storage [1, 2]; pytapo documents listing and downloading through the encrypted camera protocol [5, 6]. | Optional later extension. Not standard RTSP live-stream history. |
-| Snapshot / digital zoom | Obtain a frame from the media pipeline or supported snapshot endpoint; browser can crop/enlarge video. | MVP convenience features; no claim of optical zoom. |
+| Snapshot / digital zoom | Obtain a frame from the media pipeline or supported snapshot endpoint; browser can crop/enlarge video. | Browser snapshot and 1–3× center-crop digital zoom implemented. Snapshots remain full-frame; no optical zoom claim. |
 | LED / image flip / alarm / presets / patrol / schedules | Broader unofficial Tapo integration exposes many of these on supported models [6, 9]. | Probe one at a time; model support unknown. Defer noisy/destructive actions. |
 | Cloud recordings / phone push notifications | Tapo Care features are distinct from local ONVIF and server recordings. | Out of scope. App-local event history is not Tapo cloud history. |
 | Object coordinates / tracking trajectory | Not established by reviewed sources. | Do not promise bounding boxes, target identity, or tracking telemetry. |
@@ -79,6 +79,8 @@ The C200C V5 documentation confirms built-in detection and tracking [2]. Receivi
 9. **Tapo Home Assistant integration (capabilities, event delivery, troubleshooting):** https://github.com/JurajNyiri/HomeAssistant-Tapo-Control/blob/master/README.md
 
 Upstream main/master documentation is mutable. Capture selected release versions and camera firmware alongside hardware validation before coding against specific interfaces. In particular, current pytapo documentation lists Python 3.13 as a prerequisite [5]; verify the selected release's requirements when choosing the backend base image.
+
+For Thingino's matching camera family, its SPI driver quiet-SPWM finding on a related C210, and why that is not a stock ONVIF quiet-mode switch, see [PTZ source investigation](ptz-research.md). No replacement firmware was installed.
 
 ## Integration alternatives considered
 

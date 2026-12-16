@@ -2,7 +2,7 @@
 
 ## What runs today
 
-Demo mode is the default and makes no camera requests. Optional [live camera setup](live-camera.md) enables authenticated MSE video/audio, browser snapshots and bounded ONVIF controls. Server recording, motion subscriptions and tracking are not implemented. Capability reports distinguish discovery from physical hardware validation; `/api/health` reports API process health, not camera availability. The optional [ESP32 firewall integration](camera-firewall.md) changes router rules only after server configuration and explicit operator action.
+Demo mode is the default and makes no camera requests. Optional [live camera setup](live-camera.md) enables authenticated MSE video/audio, browser snapshots/digital zoom and bounded ONVIF controls. [Manual server recording/history and native event history](recordings-events.md) require separate explicit opt-in; motion clips require separate arming; configure tracking in the Tapo app. Capability reports distinguish protocol/operator evidence from independent hardware validation; `/api/health` reports API process health, not camera availability. The optional [ESP32 firewall integration](camera-firewall.md) is independent of camera mode and can restore managed router policy at startup when configured—do not launch a configured app for supposedly camera-free testing.
 
 Default services:
 

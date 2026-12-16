@@ -2,9 +2,10 @@ from contextlib import asynccontextmanager
 import asyncio
 from typing import Literal
 import hmac
+from datetime import date as CalendarDate, datetime, timezone
 import logging
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, WebSocket
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -13,12 +14,15 @@ from urllib.parse import urlsplit
 
 from .auth import COOKIE, LoginLimiter, Sessions, token_hash, verify_password
 from .boundary import BodyLimitMiddleware
-from .camera import CameraAdapter, CameraStatus, DemoCamera
+from .camera import CameraAdapter, CameraStatus, CapabilityState, DemoCamera
 from .config import Settings
 from .firewall import CameraFirewall
 from .router_firewall import FirewallError
 from .live_camera import CameraUnavailable, LiveCamera
 from .media import MediaRelay
+from .recordings import RecordingError, Recordings
+from .events import Events
+from .features import FeatureSettings, FeatureStore
 
 
 class Login(BaseModel):
@@ -31,6 +35,23 @@ class PTZRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Literal["left", "right", "up", "down", "stop"]
     duration_ms: int = Field(default=250, ge=100, le=500, strict=True)
+
+
+
+class RecordingRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["start", "stop"]
+
+
+class DeleteRecordingRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirm: bool = Field(strict=True)
+
+    @model_validator(mode="after")
+    def confirmed(self):
+        if not self.confirm:
+            raise ValueError("Explicit confirmation is required")
+        return self
 
 
 
@@ -54,26 +75,41 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     sessions = Sessions(settings.database, settings.session_seconds)
     limiter = LoginLimiter()
+    preferences = FeatureStore(sessions, settings)
     camera: CameraAdapter = LiveCamera(settings) if settings.camera_mode == "live" else DemoCamera()
     media = MediaRelay(settings.media_gateway_url, camera if settings.camera_mode == "live" else None,
                        sessions, settings.origin)
 
     firewall = CameraFirewall(settings)
+    recordings = Recordings(settings)
+    events = Events(settings, camera.account if isinstance(camera, LiveCamera) else None,
+                    on_motion=recordings.motion)
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         sessions.initialize(token_hash(f"{settings.username}:{settings.password_hash}:disable_auth={settings.disable_auth}"))
+        preferences.initialize()
+        recordings.configure(preferences.value)
+        if isinstance(camera, LiveCamera) and camera.onvif:
+            camera.onvif.set_velocity(preferences.value.ptz_velocity)
         if settings.disable_auth:
             logging.getLogger(__name__).warning(
                 "Console login is DISABLED. Anyone reaching this origin can view/control the camera and change firewall rules."
             )
         await asyncio.to_thread(firewall.start)
+        await asyncio.to_thread(recordings.initialize)
+        await asyncio.to_thread(events.configure, preferences.value)
+        await asyncio.to_thread(events.start)
         try:
             yield
         finally:
+            await asyncio.to_thread(events.stop)
+            await asyncio.to_thread(recordings.shutdown)
             await asyncio.to_thread(firewall.stop)
     app = FastAPI(title="Tapo Console", version="0.1.0", lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)
     app.state.media_relay = media
+    app.state.recordings = recordings
+    app.state.events = events
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[urlsplit(settings.origin).hostname])
     app.add_middleware(BodyLimitMiddleware)
 
@@ -92,6 +128,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
 
+    @app.exception_handler(RecordingError)
+    async def recording_error(request: Request, error: RecordingError):
+        return JSONResponse({"detail": error.message}, status_code=error.status)
+
+
     @app.exception_handler(RequestValidationError)
     async def invalid_input(request: Request, error: RequestValidationError):
         # Default validation details include submitted values; never echo passwords.
@@ -107,6 +148,47 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not hmac.compare_digest(request.headers.get("x-csrf-token", "").encode(), csrf.encode()):
             raise HTTPException(403, "CSRF token missing or invalid")
         return csrf
+
+    def feature_payload():
+        return {"values": preferences.value.model_dump(), "revision": preferences.revision,
+                "availability": {"recording": recordings.configured and settings.camera_mode == "live",
+                                 "events": events.configured,
+                                 "ptz": isinstance(camera, LiveCamera) and camera.onvif is not None}}
+
+    @app.get("/api/settings", dependencies=[Depends(authenticated)])
+    def feature_settings():
+        with preferences.lock:
+            return feature_payload()
+
+    @app.put("/api/settings", dependencies=[Depends(mutation)])
+    def change_feature_settings(payload: FeatureSettings, if_match: str | None = Header(default=None)):
+        with preferences.lock:
+            if if_match != str(preferences.revision):
+                raise HTTPException(412, "Settings changed; reload before saving")
+            previous = preferences.value
+            # Reject changes that would alter an in-flight clip's verification
+            # policy. Event/recording toggles remain usable, including disarming.
+            policy = ("recording_max_seconds", "recording_storage_max_bytes",
+                      "recording_min_free_bytes", "recording_retention_days")
+            with recordings.lock:
+                if recordings.active_id and any(getattr(payload, k) != getattr(previous, k) for k in policy):
+                    raise HTTPException(409, "Stop recording before changing storage or clip limits")
+                availability = feature_payload()["availability"]
+                for field, capability in (("recording_enabled", "recording"), ("onvif_events_enabled", "events")):
+                    if getattr(payload, field) and not getattr(previous, field) and not availability[capability]:
+                        raise HTTPException(409, "This feature requires camera or storage setup on the server")
+                preferences.save(payload)
+                recordings.configure(payload)
+            if isinstance(camera, LiveCamera) and camera.onvif:
+                camera.onvif.set_velocity(payload.ptz_velocity)
+            try:
+                events.configure(payload)
+            except RuntimeError:
+                raise HTTPException(503, "Event settings could not be applied; reload settings and check event status") from None
+            if events.enabled and events.thread is None:
+                raise HTTPException(503, "Event subscription could not start; check private event storage")
+            return feature_payload()
+
 
     @app.get("/api/camera-internet", dependencies=[Depends(authenticated)])
     def camera_internet():
@@ -169,7 +251,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/camera", response_model=CameraStatus, dependencies=[Depends(authenticated)])
     def camera_status():
-        return camera.status()
+        status = camera.status()
+        if settings.camera_mode == "live":
+            record_status = recordings.status()
+            event_status = events.status()
+            for capability in status.capabilities:
+                if capability.id == "manual_recording":
+                    capability.state = (CapabilityState.SUPPORTED if record_status["available"] else
+                                        CapabilityState.TEMPORARILY_UNAVAILABLE if record_status["configured"] else CapabilityState.UNSUPPORTED)
+                    capability.reason = record_status["message"]
+                elif capability.id == "motion_events" and events.enabled:
+                    capability.state = (CapabilityState.SUPPORTED if event_status["subscription"] == "subscribed" else CapabilityState.TEMPORARILY_UNAVAILABLE)
+                    capability.reason = event_status.get("message", "Configure ONVIF before enabling native events.")
+        return status
 
     @app.websocket("/api/live/ws")
     async def live_stream(socket: WebSocket):
@@ -185,17 +279,47 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(502, "Camera command could not be verified. Send Stop and inspect the connection.") from None
 
 
+    @app.get("/api/recording", dependencies=[Depends(authenticated)])
+    def recording_status():
+        return recordings.status()
+
+    @app.post("/api/recording", dependencies=[Depends(mutation)])
+    def recording_change(payload: RecordingRequest):
+        return recordings.change(payload.action)
+
     @app.get("/api/recordings", dependencies=[Depends(authenticated)])
-    def recordings():
-        return {"items": [], "source": "server"}
+    def recording_history(date: str | None = None, reason: Literal["manual", "motion"] | None = None,
+                          limit: int = Query(default=100, ge=1, le=500)):
+        start = end = None
+        if date is not None:
+            try:
+                day = CalendarDate.fromisoformat(date)
+                start = datetime.combine(day, datetime.min.time(), timezone.utc).timestamp()
+                end = start + 86400
+            except (ValueError, OverflowError):
+                raise HTTPException(422, "Invalid recording date") from None
+        return recordings.list(start, end, limit, reason)
+
+    @app.get("/api/recordings/{id}/media", dependencies=[Depends(authenticated)])
+    def recording_media(id: str):
+        return recordings.media(id)
+
+    @app.get("/api/recordings/{id}/download", dependencies=[Depends(authenticated)])
+    def recording_download(id: str):
+        return recordings.media(id, download=True)
+
+    @app.delete("/api/recordings/{id}", status_code=204, dependencies=[Depends(mutation)])
+    def recording_delete(id: str, payload: DeleteRecordingRequest):
+        recordings.delete(id)
+        return Response(status_code=204)
 
     @app.get("/api/events", dependencies=[Depends(authenticated)])
-    def events():
-        return {"items": [], "subscription": "not_configured"}
+    def event_history():
+        return events.status()
 
     @app.get("/api/system", dependencies=[Depends(authenticated)])
     def system():
-        return {"mode": settings.camera_mode, "camera_configured": settings.camera_mode == "live", "recording_armed": False,
-                "storage": {"configured": False}, "version": "0.1.0"}
+        return {"mode": settings.camera_mode, "camera_configured": settings.camera_mode == "live", "recording_armed": (events.motion_listening() and recordings.status()["available"]),
+                "storage": {"configured": recordings.configured}, "version": "0.1.0"}
 
     return app

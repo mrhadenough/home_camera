@@ -1,6 +1,6 @@
 # Proposed architecture
 
-Target architecture for one C200C, one Linux Docker host and a small number of browser viewers. Authentication, demo/live capability reporting, optional ESP32 firewall control, authenticated MSE/fMP4 playback, browser snapshots and bounded ONVIF pan/tilt are implemented. The private gateway can convert incoming audio to AAC. Recording, events, retention, tracking/settings and WebRTC/HLS remain planned. See [live setup](live-camera.md) and [validation status](validation.md); actual-camera playback and motor acceptance remain open.
+Target architecture for one C200C, one Linux Docker host and a small number of browser viewers. Authentication, demo/live capabilities, optional ESP32 firewall control, authenticated MSE/fMP4 video/audio, browser snapshots/digital zoom and bounded ONVIF pan/tilt are implemented. Manual/motion recording, history/retention, opt-in native PullPoint events and persistent runtime feature settings are implemented; see [recording/events](recordings-events.md). Camera-side tracking/settings and WebRTC/HLS remain planned. The operator confirms real video/audio; mechanical/noise acceptance, new recording/events hardware acceptance and production-container acceptance remain open. See [validation](validation.md).
 
 ## Stack
 

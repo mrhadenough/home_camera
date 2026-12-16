@@ -78,7 +78,9 @@ def test_real_authenticated_media_pipeline(tmp_path, audio_codec):
         account_file.write_text(CameraAccount("rtsp://synthetic.invalid/stream1", "fixture-user", "fixture-password").private_json())
         settings = Settings(origin, "admin", hash_password("fixture-console-password"), tmp_path / "sessions.sqlite3",
                             camera_mode="live", camera_account_file=account_file,
-                            media_gateway_url=f"http://127.0.0.1:{api_port}")
+                            media_gateway_url=f"http://127.0.0.1:{api_port}",
+                            recording_directory=tmp_path / "recordings", recording_max_seconds=5,
+                            recording_min_free_bytes=0, ffmpeg_binary=FFMPEG)
         app = create_app(settings)
         app.state.media_relay.session_interval = 0.05
         if os.getenv("CAMERA_BROWSER_SMOKE") == "1":
@@ -132,6 +134,23 @@ def test_real_authenticated_media_pipeline(tmp_path, audio_codec):
                     sample = tmp_path / "synthetic.mp4"
                     sample.write_bytes(b"".join(fragments))
                     csrf = json.loads(payload)["csrf_token"]
+                    # A second authenticated consumer records the same synthetic
+                    # gateway alias, including native AAC or converted G.711 audio.
+                    command_headers = {**headers, "Origin": origin, "X-CSRF-Token": csrf, "Content-Type": "application/json"}
+                    _, started = await asyncio.to_thread(request, "/api/recording", b'{"action":"start"}', command_headers)
+                    recording_id = json.loads(started)["active"]["id"]
+                    await asyncio.sleep(2.5)
+                    await asyncio.to_thread(request, "/api/recording", b'{"action":"stop"}', command_headers)
+                    for _ in range(100):
+                        _, status = await asyncio.to_thread(request, "/api/recording", None, headers)
+                        if json.loads(status)["active"] is None:
+                            break
+                        await asyncio.sleep(0.1)
+                    _, library = await asyncio.to_thread(request, "/api/recordings", None, headers)
+                    item = next(item for item in json.loads(library)["items"] if item["id"] == recording_id)
+                    assert item["state"] == "ready", item
+                    _, clip = await asyncio.to_thread(request, f"/api/recordings/{recording_id}/download", None, headers)
+                    (tmp_path / "recorded.mp4").write_bytes(clip)
                     await asyncio.to_thread(request, "/api/logout", b"", {**headers, "Origin": origin, "X-CSRF-Token": csrf})
                     with pytest.raises(ConnectionClosed) as revoked:
                         while True:
@@ -189,6 +208,11 @@ def test_real_authenticated_media_pipeline(tmp_path, audio_codec):
         decoded = subprocess.run([FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(tmp_path / "synthetic.mp4"),
                                   "-map", "0:v:0", "-frames:v", "1", "-f", "null", "-"], capture_output=True, timeout=5)
         assert decoded.returncode == 0, decoded.stderr.decode()
+        recorded = tmp_path / "recorded.mp4"
+        checked = subprocess.run([str(Path(FFMPEG).with_name("ffprobe")), "-v", "error", "-show_entries", "stream=codec_name", "-of", "json", str(recorded)], capture_output=True, timeout=5, check=True)
+        assert {stream["codec_name"] for stream in json.loads(checked.stdout)["streams"]} == {"h264", "aac"}
+        decoded_clip = subprocess.run([FFMPEG, "-v", "error", "-i", str(recorded), "-f", "null", "-"], capture_output=True, timeout=5)
+        assert decoded_clip.returncode == 0, decoded_clip.stderr.decode()
     finally:
         for process in [producer, gateway]:
             if process is not None:

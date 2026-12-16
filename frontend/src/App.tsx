@@ -4,9 +4,12 @@ import { api, ApiError } from './api'
 import type { Camera, Session } from './api'
 import CameraInternet from './CameraInternet'
 import LiveCamera from './LiveCamera'
+import RecordingHistory from './RecordingHistory'
+import { RecordingStorage } from './ManualRecording'
+import EventHistory, { subscriptionLabel } from './EventHistory'
+import FeatureSettings from './FeatureSettings'
 
 type Page = 'Live' | 'History' | 'Settings'
-const unavailable = 'Unavailable: server recording and storage are not configured.'
 
 function Icon({ name, size = 22 }: { name: string; size?: number }) {
   const paths: Record<string, ReactNode> = {
@@ -26,7 +29,7 @@ function DemoNotice({ camera }: { camera?: Camera }) {
   const live = camera?.mode === 'live'
   return <aside className="demo-notice" aria-label={demo ? 'Demo mode notice' : 'Camera configuration notice'}>
     <span className="notice-icon"><Icon name="lock" /></span>
-    <div><strong>{demo ? 'Demo mode · No camera connected' : live ? 'Live mode · Camera configured' : 'Server-configured camera workspace'}</strong><p>{demo ? 'No live footage or verified camera/video controls are available.' : live ? 'Streaming can be attempted. Only playing video is shown as Live; hardware has not been physically verified.' : 'Sign in and check server diagnostics to confirm camera configuration.'} The optional Settings firewall feature can make real router changes when configured on the server.</p></div>
+    <div><strong>{demo ? 'Demo mode · No camera connected' : live ? 'Live mode · Camera configured' : 'Camera setup required'}</strong><p>{demo ? 'Connect a camera on the server to enable video and movement.' : 'Camera availability is reported by the server.'} Configured firewall controls in Settings can change router access.</p></div>
     <span className="badge">{demo ? 'DEMO' : live ? 'CONFIGURED' : 'CONSOLE'}</span>
   </aside>
 }
@@ -45,8 +48,7 @@ function Login({ onLogin, notice }: { onLogin: (s: Session) => void; notice: str
     finally { setPassword(''); setBusy(false) }
   }
   return <div className="login-layout">
-    <div className="login-story"><Brand /><div><span className="eyebrow">YOUR CAMERA WORKSPACE</span><h1>A clearer view.<br /><span>When you’re ready.</span></h1><p>A simple place for configured live viewing, recordings, and camera diagnostics. Availability depends on your server configuration.</p></div><p className="fine">Camera console · No hardware claims</p></div>
-    <main className="login-main" id="main"><div className="login-card"><span className="icon-tile"><Icon name="lock" size={28} /></span><h2>Sign in to your console</h2><p className="muted">Use the credentials configured on your server.</p>
+    <main className="login-main" id="main"><Brand /><div className="login-card"><h2>Sign in to your console</h2><p className="muted">Use your server credentials.</p>
       {notice && <p role="status" className="info-message">{notice}</p>}
       <form onSubmit={submit} aria-label="Sign in">
         <label htmlFor="username">Username</label><input id="username" name="username" autoComplete="username" autoCapitalize="none" spellCheck={false} required value={username} onChange={e => setUsername(e.target.value)} disabled={busy} />
@@ -59,10 +61,10 @@ function Login({ onLogin, notice }: { onLogin: (s: Session) => void; notice: str
   </div>
 }
 
-function Brand() { return <div className="brand"><span className="brand-mark"><Icon name="camera" /></span><span>Camera<span className="brand-light">Console</span><small>PERSONAL WORKSPACE</small></span></div> }
+function Brand() { return <div className="brand"><Icon name="camera" size={20} /><span>Camera Console</span></div> }
 function errorMessage(e: unknown) { return e instanceof Error ? e.message : 'Something went wrong. Please try again.' }
 
-function useResource<T>(loader: (signal?: AbortSignal) => Promise<T>, expired: () => void) {
+function useResource<T>(loader: (signal?: AbortSignal) => Promise<T>, expired: () => void, authDisabled = false) {
   const [state, setState] = useState<{ data?: T; error?: string; loading: boolean }>({ loading: true })
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
@@ -72,12 +74,13 @@ function useResource<T>(loader: (signal?: AbortSignal) => Promise<T>, expired: (
       if (!controller.signal.aborted) setState({ data, loading: false })
     }).catch(e => {
       if (controller.signal.aborted) return
-      if (e instanceof ApiError && e.status === 401) expired()
+      if (e instanceof ApiError && (e.status === 401 || (authDisabled && e.status === 403))) expired()
       else setState({ error: errorMessage(e), loading: false })
     })
     return () => controller.abort()
-  }, [loader, expired, attempt])
-  return { ...state, retry: () => setAttempt(n => n + 1) }
+  }, [loader, expired, attempt, authDisabled])
+  const retry = useCallback(() => setAttempt(n => n + 1), [])
+  return { ...state, retry }
 }
 
 function Diagnostics({ rows }: { rows: [string, ReactNode][] }) {
@@ -89,12 +92,23 @@ function Card({ title, children, subtitle }: { title: string; children: ReactNod
 
 function Console({ session, onSignOut, onExpired }: { session: Session; onSignOut: () => void; onExpired: (notice?: string) => void }) {
   const [page, setPage] = useState<Page>('Live')
+  const [settingsRevision, setSettingsRevision] = useState(0)
   const [logoutBusy, setLogoutBusy] = useState(false)
   const [logoutError, setLogoutError] = useState('')
   const heading = useRef<HTMLHeadingElement>(null)
-  const camera = useResource(api.camera, onExpired)
-  const recordings = useResource(api.recordings, onExpired)
-  const events = useResource(api.events, onExpired)
+  const camera = useResource(api.camera, onExpired, session.auth_disabled)
+  const cameraRecoveryAttempts = useRef(0)
+  const recoveringCamera = useRef(false)
+  useEffect(() => {
+    if (camera.loading) return
+    if (camera.data) recoveringCamera.current = camera.data.mode === 'live' &&
+      camera.data.capabilities.some(c => c.id === 'ptz' && c.state === 'temporarily_unavailable')
+    if (!recoveringCamera.current || cameraRecoveryAttempts.current >= 3) return
+    const timer = setTimeout(() => { cameraRecoveryAttempts.current++; camera.retry() }, [2500, 5000, 10000][cameraRecoveryAttempts.current])
+    return () => clearTimeout(timer)
+  }, [camera.data, camera.loading, camera.error, camera.retry])
+  const recordings = useResource(api.recordings, onExpired, session.auth_disabled)
+  const events = useResource(api.events, onExpired, session.auth_disabled)
   const system = useResource(api.system, onExpired)
   const health = useResource(api.health, onExpired)
   const resources = [['Camera', camera], ['Recordings', recordings], ['Events', events], ['System', system], ['API health', health]] as const
@@ -104,31 +118,31 @@ function Console({ session, onSignOut, onExpired }: { session: Session; onSignOu
     catch (e) { if (e instanceof ApiError && (e.status === 401 || (session.auth_disabled && e.status === 403))) onExpired(); else setLogoutError(errorMessage(e)) }
     finally { setLogoutBusy(false) }
   }
-  function navigate(next: Page) { setPage(next); requestAnimationFrame(() => heading.current?.focus()) }
+  function navigate(next: Page) {
+    setPage(next)
+    if (next === 'History' && page !== 'History') { recordings.retry(); events.retry() }
+    requestAnimationFrame(() => heading.current?.focus())
+  }
   const diagnostic = (value: string) => system.data ? value : system.loading ? 'Loading…' : 'Unavailable'
   return <div className="app-shell"><a className="skip-link" href="#main">Skip to content</a>
-    <aside className="sidebar"><Brand /><div className="workspace-label">WORKSPACE</div><nav aria-label="Main navigation">{(['Live', 'History', 'Settings'] as Page[]).map(item => <button key={item} aria-current={page === item ? 'page' : undefined} onClick={() => navigate(item)}><Icon name={item} /><span>{item}</span>{page === item && <span className="nav-dot" />}</button>)}</nav><div className="sidebar-footer"><div className="device-mini"><span className="icon-tile"><Icon name="camera" /></span><div><strong>{camera.data?.name ?? 'Camera'}</strong><small>Hardware not verified</small></div></div><div className="demo-footer"><span className="small-dot" />{camera.data?.mode === 'demo' ? 'Demo mode' : camera.data?.mode === 'live' ? 'Camera configured' : 'Configuration unknown'}</div></div></aside>
-    <div className="main-shell"><header className="topbar"><span className="breadcrumb">Workspace <span>/</span> <strong>{page}</strong></span><div className="topbar-actions"><span className="badge">{camera.data?.mode === 'demo' ? 'DEMO' : camera.data?.mode === 'live' ? 'CONFIGURED' : 'UNKNOWN'}</span><button className="text-button" onClick={logout} disabled={logoutBusy}>{logoutBusy ? 'Ending session…' : session.auth_disabled ? 'End session' : 'Sign out'}</button></div></header>
-      <main id="main" className="content"><div className="page-heading"><div><span className="eyebrow">CAMERA CONSOLE</span><h1 tabIndex={-1} ref={heading}>{page === 'Live' ? 'Live view' : page === 'History' ? 'History' : 'Settings & diagnostics'}</h1><p className="muted">{page === 'Live' ? 'Your camera workspace, without the guesswork.' : page === 'History' ? 'Server recordings and motion event history.' : 'An honest look at what is—and isn’t—configured.'}</p></div><span className="status-chip">{camera.data ? camera.data.connection.replaceAll('_', ' ') : 'Camera status unavailable'}</span></div>
+    <header className="app-header"><Brand /><nav aria-label="Main navigation">{(['Live', 'History', 'Settings'] as Page[]).map(item => <button key={item} aria-current={page === item ? 'page' : undefined} onClick={() => navigate(item)}>{item}</button>)}</nav><button className="text-button" onClick={logout} disabled={logoutBusy}>{logoutBusy ? 'Ending session…' : session.auth_disabled ? 'End session' : 'Sign out'}</button></header>
+    <div className="main-shell">
+      <main id="main" className="content"><div className="page-heading"><div><h1 tabIndex={-1} ref={heading}>{page === 'Live' ? 'Live view' : page === 'History' ? 'History' : 'Settings & diagnostics'}</h1><p className="muted">{page === 'Live' ? 'Watch and control your camera.' : page === 'History' ? 'Recordings and motion events.' : 'Camera features, recording limits and network access.'}</p></div><span className="status-chip">{camera.data ? camera.data.connection.replaceAll('_', ' ') : 'Camera status unavailable'}</span></div>
         {session.auth_disabled && <p role="alert" className="error-message"><strong>Console login is disabled.</strong> Anyone who can reach this console can view/control the camera and change firewall rules. Restrict access to your trusted local/Tailscale network.</p>}
-        <DemoNotice camera={camera.data} />
+        {camera.data?.mode !== 'live' && <DemoNotice camera={camera.data} />}
         {logoutError && <p role="alert" className="error-message">Sign out failed: {logoutError} You are still signed in.</p>}
         {resources.filter(([, r]) => r.error).map(([name, r]) => <div role="alert" className="resource-error" key={name}><div><strong>{name} unavailable</strong><p>{r.error}</p></div><button onClick={r.retry}>Retry {name.toLowerCase()}</button></div>)}
         {resources.some(([, r]) => r.loading) && <p role="status" className="fine">Loading server diagnostics…</p>}
         {page === 'Live' && <LiveCamera camera={camera.data} session={session} onExpired={onExpired} onRefresh={camera.retry} refreshing={camera.loading} />}
-        {page === 'History' && <div className="history-grid"><Card title="Recordings" subtitle={recordings.data ? 'SOURCE: SERVER' : 'SOURCE: UNAVAILABLE'}>
-          <div className="empty-state"><span className="icon-tile"><Icon name="History" size={30} /></span><h3>{recordings.data ? 'No recordings yet' : recordings.loading ? 'Loading recordings…' : 'Recordings unavailable'}</h3><p>{recordings.data ? 'The server returned an empty recording library. Recording is not armed and storage is not configured.' : 'No recording history can be confirmed until the server responds.'}</p><button disabled title={unavailable}>Start recording</button></div>
-        </Card><Card title="Motion events" subtitle={events.data ? 'NOT CONFIGURED' : 'UNAVAILABLE'}>
-          <div className="empty-state"><span className="icon-tile"><Icon name="camera" size={30} /></span><h3>{events.data ? 'No events to show' : events.loading ? 'Loading events…' : 'Events unavailable'}</h3><p>{events.data ? 'The server returned no events. An event subscription has not been configured.' : 'Event history could not be verified.'}</p><span className="outline-badge">NO EVENT SUBSCRIPTION</span></div>
-        </Card></div>}
-        {page === 'Settings' && <div className="settings-grid"><CameraInternet session={session} onExpired={onExpired} /><Card title="Camera identity" subtitle="UNVERIFIED"><Diagnostics rows={[
+        {page === 'History' && <div className="history-grid"><RecordingHistory data={recordings.data} loading={recordings.loading} error={recordings.error} onRefresh={recordings.retry} session={session} onExpired={onExpired} />
+          <EventHistory data={events.data} loading={events.loading} onRefresh={events.retry} /></div>}
+        {page === 'Settings' && <><FeatureSettings session={session} onExpired={onExpired} onSaved={() => { camera.retry(); events.retry(); system.retry(); setSettingsRevision(n => n + 1) }} /><div className="settings-grid"><CameraInternet session={session} onExpired={onExpired} /><RecordingStorage key={settingsRevision} session={session} onExpired={onExpired} /></div><details className="advanced-settings"><summary>Advanced diagnostics</summary><div className="settings-grid"><Card title="Camera identity" subtitle="UNVERIFIED"><Diagnostics rows={[
           ['Display name', camera.data?.name ?? 'Unavailable'], ['Model', camera.data?.model ?? 'Unverified'], ['Hardware version', camera.data?.hardware_version ?? 'Unverified'], ['Firmware', camera.data?.firmware ?? 'Unverified'], ['Hardware verified', 'No'], ['Connection', camera.data?.connection.replaceAll('_', ' ') ?? 'Unavailable'],
         ]} /><p className="fine">The display name is not proof of device identity. Firmware and hardware details require real-device verification.</p></Card><Card title="System & storage"><Diagnostics rows={[
-          ['Mode', diagnostic(system.data?.mode === 'live' ? 'Live' : 'Demo')], ['Camera configured', diagnostic(system.data?.camera_configured ? 'Yes' : 'No')], ['Recording armed', diagnostic('No')], ['Storage', diagnostic('Not configured')], ['Server version', system.data?.version ?? 'Unavailable'], ['API health', health.data ? health.data.mode === 'demo' ? 'OK · demo API only' : 'OK · live API' : health.loading ? 'Checking…' : 'Unavailable'],
+          ['Mode', diagnostic(system.data?.mode === 'live' ? 'Live' : 'Demo')], ['Camera configured', diagnostic(system.data?.camera_configured ? 'Yes' : 'No')], ['Recording armed', diagnostic(system.data?.recording_armed ? 'Yes · motion clips armed · server reported' : 'No · motion clips not armed')], ['Storage', diagnostic(system.data?.storage.configured ? 'Configured · server reported' : 'Not configured')], ['Server version', system.data?.version ?? 'Unavailable'], ['API health', health.data ? health.data.mode === 'demo' ? 'OK · demo API only' : 'OK · live API' : health.loading ? 'Checking…' : 'Unavailable'],
         ]} /><p className="fine">A healthy API does not indicate a connected or working camera.</p></Card><Card title="Events & integrations"><Diagnostics rows={[
-          ['Event subscription', events.data ? 'Not configured' : 'Unavailable'], ['Event history', events.data ? 'Empty · server response' : 'Unavailable'], ['Video / hardware control routes', camera.data?.mode === 'live' ? 'Authenticated stream / bounded PTZ' : 'Not configured'], ['Public media routes', 'None'],
-        ]} /><p className="fine">This console does not expose a public stream or camera gateway.</p></Card><Card title="Feature boundaries"><p className="muted">Demo mode has no camera controls. Live mode attempts authenticated streaming and enables bounded pan & tilt steps only when supported. Snapshots download a playing browser frame, and audio requires stream negotiation.</p><p className="fine">Recording and tracking remain disabled. Optional server-configured Internet firewall controls can make real router mutations only through explicit Settings actions. Diagnostics refresh on page entry or manually, never through periodic polling.</p></Card></div>}
-        <footer className="content-footer"><span>Camera Console</span><span>{camera.data?.mode === 'demo' ? 'Demo mode' : camera.data?.mode === 'live' ? 'Configured camera' : 'Configuration unknown'} · No hardware claims</span></footer>
+          ['Event subscription', subscriptionLabel(events.data?.subscription)], ['Event history', events.data ? `${events.data.items.length} received · server history` : 'Unavailable'], ['Video / hardware control routes', camera.data?.mode === 'live' ? 'Authenticated stream / bounded PTZ' : 'Not configured'], ['Public media routes', 'None'],
+        ]} /><p className="fine">Events and motion clips can be enabled separately above. Subscription status is not proof of motion delivery.</p></Card><Card title="Feature boundaries"><p className="muted">Snapshots use the playing browser frame. Audio depends on stream negotiation. Auto tracking and person detection are camera-side settings managed in the Tapo app.</p><p className="fine">Camera credentials, addresses, authentication and private storage paths stay server-managed. The console retries unavailable pan & tilt discovery a few times at startup; it never retries a movement automatically.</p></Card></div></details></>}
       </main>
     </div>
   </div>
