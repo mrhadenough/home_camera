@@ -72,6 +72,12 @@ svg { flex-shrink: 0; }
 .live-main, .live-side { min-width: 0; }
 .live-side { display: grid; gap: 24px; }
 .viewer { border: 1px solid #29384d; background: #080e19; border-radius: 12px; overflow: hidden; }
+.live-video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; object-fit: contain; }
+.stream-status { padding: 16px 18px; font-size: 12px; color: var(--muted); }
+.stream-status p { margin-bottom: 10px; }
+.capabilities-card { margin-top: 24px; }
+.dpad .direction-2 { font-size: 16px; }
+.viewer-top span { overflow-wrap: anywhere; }
 .viewer-top { min-height: 53px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 18px; border-bottom: 1px solid #1d293b; background: #0e1828; }
 .viewer-top > span:first-child { display: flex; align-items: center; gap: 9px; font-size: 12px; color: #c4d2e5; }
 .viewer-empty { min-height: 285px; aspect-ratio: 16 / 8.5; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 28px 20px; background: radial-gradient(ellipse at center, #121e30 0%, #080e19 72%); }
@@ -110,6 +116,15 @@ svg { flex-shrink: 0; }
 .diagnostics dt { color: var(--muted); }
 .diagnostics dd { margin: 0; text-align: right; overflow-wrap: anywhere; max-width: 65%; line-height: 1.5; }
 .card > .fine { margin-top: 15px; }
+.camera-internet { grid-column: 1 / -1; }
+.camera-internet fieldset { display: grid; gap: 16px; border: 1px solid var(--line); border-radius: 9px; margin: 18px 0; padding: 18px; }
+.camera-internet legend { padding: 0 8px; font-size: 14px; }
+.internet-choice { display: flex; align-items: flex-start; gap: 10px; font-size: 13px; line-height: 1.6; }
+.internet-choice input { flex-shrink: 0; margin-top: 4px; accent-color: var(--teal); }
+.internet-duration { display: grid; gap: 8px; max-width: 290px; font-size: 12px; color: var(--muted); }
+.internet-duration select { font: inherit; min-height: 42px; border: 1px solid #35445c; border-radius: 9px; padding: 8px; color: #e5edf6; background: #111c2c; }
+.internet-duration select:focus-visible { outline: 3px solid var(--teal); outline-offset: 4px; }
+.internet-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
 .history-grid, .settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
 .empty-state { min-height: 360px; display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; padding: 20px; }
 .empty-state .icon-tile { width: 64px; height: 64px; margin-bottom: 24px; border-radius: 18px; }

@@ -12,6 +12,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
 from camera_console.auth import hash_password  # noqa: E402
+from camera_console.camera_config import gateway_config, write_private  # noqa: E402
 
 
 def main() -> None:
@@ -46,8 +47,25 @@ def main() -> None:
         temporary_path.chmod(0o600)
         temporary_path.replace(target)
         print("Console password hash saved privately. No plaintext password was saved.")
+    # Optional router admin secret: an empty file means no router login is needed.
+    try:
+        descriptor = os.open(secret_dir / "router_password", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        pass  # Never overwrite an existing router credential.
+    else:
+        os.close(descriptor)
+    # Revision 0 is an inert default; camera setup creates immutable live revisions.
+    (secret_dir / "cameras").mkdir(mode=0o700, exist_ok=True)
+    camera_dir = secret_dir / "cameras" / "0"
+    camera_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    account_file = camera_dir / "camera_account.json"
+    if not account_file.exists():
+        write_private(account_file, "{}\n")
+    media_file = camera_dir / "go2rtc.yaml"
+    if not media_file.exists():
+        write_private(media_file, gateway_config())
     if not env.exists():
-        env.write_text(f"APP_UID={os.getuid()}\nAPP_GID={os.getgid()}\nAPP_ORIGIN=http://localhost:8080\nAPP_USERNAME=admin\nWEB_BIND=127.0.0.1\nWEB_PORT=8080\n")
+        env.write_text(f"APP_UID={os.getuid()}\nAPP_GID={os.getgid()}\nAPP_ORIGIN=http://localhost:8080\nAPP_ALLOW_INSECURE_HTTP=0\nAPP_DISABLE_AUTH=0\nAPP_USERNAME=admin\nWEB_BIND=127.0.0.1\nWEB_PORT=8080\nCAMERA_MODE=demo\nCAMERA_CONFIG_REVISION=0\n")
     print("Setup complete. Run: docker compose up --build -d")
     print("Open http://localhost:8080 and sign in as the APP_USERNAME in .env (default: admin).")
     print("After resetting the password, recreate the API to reload secrets and revoke old sessions:")

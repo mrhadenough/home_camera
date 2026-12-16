@@ -152,8 +152,10 @@ def test_maximum_unicode_password_fits_request(settings):
 
 
 
-def test_https_cookie(settings):
-    secure = Settings("https://camera.example", settings.username, settings.password_hash, settings.database)
+@pytest.mark.parametrize("allow_insecure_http", [False, True])
+def test_https_cookie(settings, allow_insecure_http):
+    secure = Settings("https://camera.example", settings.username, settings.password_hash, settings.database,
+                      allow_insecure_http=allow_insecure_http)
     with TestClient(create_app(secure), base_url=secure.origin) as client:
         response = client.post("/api/login", json={"username": "admin", "password": PASSWORD},
                                headers={"Origin": secure.origin})
@@ -169,5 +171,55 @@ def test_invalid_origins_fail_closed(settings, origin):
 
 def test_non_demo_mode_fails_closed(monkeypatch):
     monkeypatch.setenv("CAMERA_MODE", "real")
-    with pytest.raises(ValueError, match="Only CAMERA_MODE=demo"):
+    with pytest.raises(ValueError, match="CAMERA_MODE must be demo or live"):
         Settings.from_env()
+
+
+@pytest.mark.parametrize("opt_in", [None, "0", "false", "true", "", "yes", "1"])
+def test_lan_http_requires_explicit_environment_opt_in(settings, monkeypatch, tmp_path, opt_in):
+    secret = tmp_path / "password_hash"
+    secret.write_text(settings.password_hash)
+    monkeypatch.setenv("CAMERA_MODE", "demo")
+    monkeypatch.setenv("APP_ORIGIN", "http://tapo-console-web-1.homeserver.local")
+    monkeypatch.setenv("APP_USERNAME", settings.username)
+    monkeypatch.setenv("APP_DATABASE", str(settings.database))
+    monkeypatch.setenv("APP_PASSWORD_HASH_FILE", str(secret))
+    if opt_in is None:
+        monkeypatch.delenv("APP_ALLOW_INSECURE_HTTP", raising=False)
+    else:
+        monkeypatch.setenv("APP_ALLOW_INSECURE_HTTP", opt_in)
+    if opt_in != "1":
+        with pytest.raises(ValueError, match="Non-loopback access requires HTTPS"):
+            Settings.from_env()
+        return
+
+    configured = Settings.from_env()
+    assert configured.allow_insecure_http is True
+    with TestClient(create_app(configured), base_url=configured.origin) as client:
+        assert client.get("/api/health").status_code == 200
+        assert client.get("/api/health", headers={"Host": "evil.example"}).status_code == 400
+        for origin in [None, "null", "http://evil.example", configured.origin + ":8080",
+                       configured.origin.replace("http:", "https:")]:
+            headers = {"Origin": origin} if origin else {}
+            assert client.post("/api/login", json={"username": "admin", "password": PASSWORD},
+                               headers=headers).status_code == 403
+        response = client.post("/api/login", json={"username": "admin", "password": PASSWORD},
+                               headers={"Origin": configured.origin})
+        assert response.status_code == 200
+        cookie = response.headers["set-cookie"]
+        assert "HttpOnly" in cookie and "SameSite=strict" in cookie
+        assert "Secure" not in cookie
+        assert client.get("/api/session").status_code == 200
+        csrf = response.json()["csrf_token"]
+        assert client.post("/api/logout", headers={"Origin": configured.origin}).status_code == 403
+        assert client.post("/api/logout", headers={"Origin": configured.origin,
+                                                  "X-CSRF-Token": csrf}).status_code == 204
+        assert client.get("/api/session").status_code == 401
+
+
+@pytest.mark.parametrize("origin", ["https://camera.example/", "ftp://camera.example",
+                                    "https://user:pass@camera.example"])
+def test_http_opt_in_does_not_allow_malformed_origins(settings, origin):
+    with pytest.raises(ValueError):
+        Settings(origin, settings.username, settings.password_hash, settings.database,
+                 allow_insecure_http=True)

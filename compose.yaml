@@ -11,13 +11,23 @@ services:
     build: ./backend
     user: "${APP_UID:-1000}:${APP_GID:-1000}"
     environment:
-      CAMERA_MODE: demo
+      CAMERA_MODE: ${CAMERA_MODE:-demo}
+      CAMERA_ACCOUNT_FILE: /run/secrets/camera_account
+      MEDIA_GATEWAY_URL: http://media:1984
+      CAMERA_CONFIG_REVISION: ${CAMERA_CONFIG_REVISION:-0}
       APP_ORIGIN: ${APP_ORIGIN:-http://localhost:8080}
+      APP_ALLOW_INSECURE_HTTP: ${APP_ALLOW_INSECURE_HTTP:-0}
+      APP_DISABLE_AUTH: ${APP_DISABLE_AUTH:-0}
       APP_USERNAME: ${APP_USERNAME:-admin}
+      ESP32_ROUTER_URL: ${ESP32_ROUTER_URL:-}
+      CAMERA_IPV4: ${CAMERA_IPV4:-}
+      ESP32_ROUTER_PASSWORD_FILE: /run/secrets/router_password
       APP_PASSWORD_HASH_FILE: /run/secrets/console_password_hash
       APP_DATABASE: /data/console.sqlite3
     secrets:
       - console_password_hash
+      - router_password
+      - camera_account
     volumes:
       - ./.local/data:/data
     read_only: true
@@ -26,7 +36,7 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     restart: unless-stopped
-    networks: [control]
+    networks: [control, camera_access]
     healthcheck:
       test:
         - CMD
@@ -62,29 +72,38 @@ services:
       retries: 3
     logging: *logging
 
-  # Dormant scaffold only: no camera sources and no exposed host ports.
-  # There are intentionally no browser routes to this management API.
+  # Private shared RTSP/MSE gateway. Empty configuration is inert in demo mode.
+  # Browser access is only through the session-protected API WebSocket relay.
   media:
-    profiles: [media-scaffold]
     image: alexxit/go2rtc:1.10.0@sha256:1908d097d1747e52abc5d17b337869d8bc7c3929938b7d26606550b23287752f
     user: "${APP_UID:-1000}:${APP_GID:-1000}"
     entrypoint: ["/usr/local/bin/go2rtc"]
-    command: ["-config", "/etc/go2rtc.yaml"]
-    volumes:
-      - ./infra/go2rtc.yaml:/etc/go2rtc.yaml:ro
+    command: ["-config", "/run/secrets/go2rtc_config"]
+    environment:
+      CAMERA_CONFIG_REVISION: ${CAMERA_CONFIG_REVISION:-0}
+    secrets:
+      - go2rtc_config
     read_only: true
     tmpfs:
       - /tmp:size=16m,mode=1777
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     restart: unless-stopped
-    networks: [control]
+    networks: [control, camera_access]
     logging: *logging
 
 secrets:
   console_password_hash:
     file: ./.local/secrets/console_password_hash
+  router_password:
+    file: ./.local/secrets/router_password
+  camera_account:
+    file: ./.local/secrets/cameras/${CAMERA_CONFIG_REVISION:-0}/camera_account.json
+  go2rtc_config:
+    file: ./.local/secrets/cameras/${CAMERA_CONFIG_REVISION:-0}/go2rtc.yaml
 
 networks:
   control:
     internal: true
+  # Only API (firewall/ONVIF) and media (RTSP) have LAN egress; web stays internal.
+  camera_access: {}

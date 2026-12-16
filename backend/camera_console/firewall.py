@@ -1,0 +1,168 @@
+"""Authenticated service boundary for the optional ESP32 camera Internet toggle."""
+
+from contextlib import contextmanager
+import hashlib
+import logging
+import math
+import threading
+import time
+
+from .config import Settings
+from .router_firewall import FirewallError, Router, State, Toggle, decode
+
+log = logging.getLogger(__name__)
+
+
+class CameraFirewall:
+    def __init__(self, settings: Settings):
+        self.configured = bool(settings.router_url and settings.camera_ipv4)
+        self.guard = threading.Lock()
+        self.stop_event = threading.Event()
+        self.worker = None
+        self.restore_failed = False
+        if not self.configured:
+            return
+        password = None
+        if settings.router_password_file:
+            password = settings.router_password_file.read_text().rstrip("\r\n") or None
+        router = Router(settings.router_url, password=password, timeout=2)
+        key = hashlib.sha256((router.base + "|" + settings.camera_ipv4).encode()).hexdigest()[:16]
+        directory = settings.database.parent / "firewall"
+        router_key = hashlib.sha256(router.base.encode()).hexdigest()[:16]
+        self.router_lock = State(directory / f"{router_key}.router")
+        self.snapshot = State(directory / f"{key}.rules.json")
+        self.plan = State(directory / f"{key}.access.json")
+        self.toggle = Toggle(router, settings.camera_ipv4, self.snapshot)
+
+    @contextmanager
+    def locked(self):
+        # One API worker; the file lock also serializes independent service instances.
+        with self.guard, self.router_lock.locked():
+            yield
+
+    def read_plan(self):
+        plan = self.plan.load()
+        if plan is None:
+            return None
+        if (not isinstance(plan, dict) or plan.get("version") != 1
+                or plan.get("router") != self.toggle.router.base
+                or plan.get("camera") != self.toggle.camera
+                or plan.get("mode") not in {"blocked", "temporary", "persistent"}
+                or plan.get("phase") not in {"prepared", "active"}):
+            raise FirewallError("Invalid Internet access state; inspect the saved files")
+        deadline = plan.get("restore_at")
+        if plan["mode"] == "temporary":
+            if (type(deadline) not in {int, float} or not math.isfinite(deadline) or deadline <= 0):
+                raise FirewallError("Invalid temporary access deadline")
+        elif deadline is not None:
+            raise FirewallError("Unexpected restoration deadline")
+        return plan
+
+    def save_plan(self, mode, restore_at=None, phase="active"):
+        self.plan.save(dict(version=1, router=self.toggle.router.base, camera=self.toggle.camera,
+                            mode=mode, restore_at=restore_at, phase=phase))
+
+    @staticmethod
+    def unknown(message, configured=True):
+        return dict(configured=configured, access="unknown",
+                    mode="unknown" if configured else "not_configured", restore_at=None, message=message)
+
+    def status_locked(self):
+        plan = self.read_plan()
+        rules, matches = self.toggle.status()
+        saved = self.toggle.saved()
+        if matches:
+            if len(matches) != 1 or matches[0] != len(rules[2]) - 1:
+                return self.unknown("Camera deny is not a unique terminal rule; inspect the router.")
+            if saved is not None and rules != decode(saved["before"]):
+                return self.unknown("Rules differ from the saved policy; inspect the router before changing access.")
+            return dict(configured=True, access="blocked", mode="blocked", restore_at=None,
+                        message="Camera IPv4 catch-all deny is present. Rule state only, not a connectivity audit.")
+        if saved is None or rules != decode(saved["off"]):
+            return self.unknown("Camera block is absent or rules changed outside this console. Inspect the router.")
+        if plan is None or plan["mode"] == "blocked":
+            return self.unknown("Camera block is absent without a recorded access mode. Restore the block.")
+        if plan["phase"] != "active":
+            return self.unknown("An interrupted firewall change needs recovery; do not assume the camera is blocked.")
+        message = "Camera IPv4 catch-all deny is absent; telemetry and queued uploads may be sent."
+        if self.restore_failed or (plan["mode"] == "temporary" and time.time() >= plan["restore_at"]):
+            message += " Automatic restoration is pending or failed; verify the router immediately."
+        return dict(configured=True, access="allowed", mode=plan["mode"],
+                    restore_at=plan["restore_at"], message=message)
+
+    def status(self):
+        if not self.configured:
+            return self.unknown("Set ESP32_ROUTER_URL and CAMERA_IPV4 on the server to enable this feature.", False)
+        try:
+            with self.locked():
+                return self.status_locked()
+        except (FirewallError, OSError, ValueError, TypeError, KeyError):
+            return self.unknown("Router or saved policy could not be verified. Do not assume the camera is blocked.")
+
+    def change(self, action, duration_seconds=None):
+        if not self.configured:
+            raise FirewallError("Firewall controls are not configured")
+        with self.locked():
+            if action == "block":
+                # Restore first; never discard an open-window intent before verification.
+                self.toggle.on()
+                self.save_plan("blocked")
+                self.restore_failed = False
+            else:
+                if action not in {"allow_temporary", "allow_persistent"}:
+                    raise FirewallError("Unsupported action")
+                if action == "allow_temporary" and (type(duration_seconds) is not int or not 30 <= duration_seconds <= 3600):
+                    raise FirewallError("Temporary access requires a duration of 30–3600 seconds")
+                if self.status_locked()["access"] != "blocked":
+                    raise FirewallError("Only a verified blocked policy can be opened")
+                # Persist recovery intent BEFORE removing any rule. Toggle.off separately
+                # fsyncs its exact snapshot before deleting just the terminal deny.
+                mode = "temporary" if action == "allow_temporary" else "persistent"
+                deadline = math.ceil(time.time()) + duration_seconds if mode == "temporary" else None
+                self.save_plan(mode, deadline, phase="prepared")
+                self.toggle.off()
+                self.save_plan(mode, deadline)
+            result = self.status_locked()
+            expected = "blocked" if action == "block" else "allowed"
+            if result["access"] != expected:
+                raise FirewallError("Firewall change could not be verified")
+            return result
+
+    def reconcile(self, recover=False):
+        if not self.configured:
+            return
+        try:
+            with self.locked():
+                plan = self.read_plan()
+                # An orphaned managed snapshot is recovered fail-closed, never guessed open.
+                orphan = plan is None and (saved := self.toggle.saved()) is not None and saved["phase"] in {"prepared", "off"}
+                interrupted = plan and plan["phase"] == "prepared"
+                due = plan and plan["mode"] == "temporary" and (
+                    recover or self.restore_failed or time.time() >= plan["restore_at"]
+                )
+                if orphan or interrupted or due:
+                    self.toggle.on()
+                    self.save_plan("blocked")
+                    self.restore_failed = False
+        except (FirewallError, OSError, ValueError, TypeError, KeyError):
+            self.restore_failed = True
+            log.warning("Camera firewall restoration/state could not be verified; inspect router rules. Retrying while API runs.")
+
+    def start(self):
+        if not self.configured:
+            return
+        # Any temporary window is closed early on restart. Persistent choices survive.
+        self.reconcile(recover=True)
+        self.stop_event.clear()
+        self.worker = threading.Thread(target=self.run, name="camera-firewall-restore", daemon=True)
+        self.worker.start()
+
+    def run(self):
+        while not self.stop_event.wait(2):
+            self.reconcile()
+
+    def stop(self):
+        if self.worker is not None:
+            self.stop_event.set()
+            self.worker.join()
+            self.reconcile(recover=True)

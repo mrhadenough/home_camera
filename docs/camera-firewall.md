@@ -1,0 +1,77 @@
+# Camera Internet access control
+
+The optional **Settings → Camera Internet firewall** card controls the camera's IPv4 firewall block on an ESP32 NAT Router (v2.5.0 page format). It is independent of [live video and ONVIF controls](live-camera.md); local RTSP/PTZ does not require opening camera Internet access. Server recording, motion subscriptions and tracking remain unimplemented.
+
+## Configure on the server
+
+Reserve the ESP32's uplink IPv4 address and the camera's AP-side IPv4 address. Add both to `.env`, replacing the placeholders:
+
+```dotenv
+ESP32_ROUTER_URL=http://ESP_UPLINK_IP
+CAMERA_IPV4=CAMERA_IP
+```
+
+Use the router's reserved IP rather than relying on `.local` discovery inside Docker. `.local` normally uses mDNS, which a Linux container with only `hosts: files dns` may not resolve even when direct LAN connectivity works. A host-entry mapping is an alternative; changing public DNS servers does not provide mDNS discovery.
+
+Then run:
+
+```sh
+make up
+```
+
+Setup creates `.local/secrets/router_password` with mode `0600` if missing. It is empty by default, meaning the router does not require login. Existing contents are never overwritten. Compose mounts this file as an API-only secret at `/run/secrets/router_password`. If router authentication is enabled, set its password locally without putting it in `.env`, shell history or chat:
+
+```sh
+python3 - <<'PY'
+from getpass import getpass
+from pathlib import Path
+path = Path('.local/secrets/router_password')
+path.chmod(0o600)
+path.write_text(getpass('ESP32 router administrator password: ') + '\n')
+PY
+docker compose up -d --force-recreate api
+```
+
+Router credentials are separate from both the console login and the Tapo Camera Account. The browser never receives them or the saved ACL snapshots. The router's own HTTP management connection is unencrypted; restrict administration to trusted hosts and networks.
+
+Both `.env` values must be set, or both left blank. Blank values disable the integration and make no router requests. For local backend development, set `ESP32_ROUTER_PASSWORD_FILE` to the absolute host path of the secret if needed.
+
+## Choose temporary or persistent access
+
+Status is fetched when Settings opens or you choose **Refresh status**, not periodically. Toggle actions use the server's verified response directly, without a follow-up status request. Status remains a last-observed result; refresh after a scheduled deadline or an external router change. The server-side restoration worker is independent of page requests and continues without browser polling.
+
+The card requires an explicit acknowledgement before enabling access because the camera can send telemetry and previously queued uploads immediately.
+
+- **Temporary:** choose a duration (180 seconds by default). A server-side worker restores the block when due; closing the browser or signing out does not cancel it. A normal API shutdown or restart closes temporary windows early.
+- **Persistent / until manually disabled:** access remains enabled across API restarts until **Block Internet now** is used. This is not a guarantee about how the router preserves rules across its own reboots.
+- **Block Internet now:** restores the camera deny without removing other rules. It can also be attempted when status is unknown; inspect the router if verification fails.
+
+The API requires the console session, the exact configured Origin, and the session's CSRF token for changes. It accepts a bounded action/duration, never an arbitrary router URL, camera address, command or rule from the browser.
+
+## How rules are changed
+
+The core is packaged in `backend/camera_console/router_firewall.py`, adapted from the supplied standalone `camera_firewall.py`. The standalone reference uses **on = protection enabled**, **off = Internet permitted**; the console labels the opposite concept explicitly as Internet access.
+
+To permit access, the service requires exactly one terminal `to_ap` rule matching:
+
+```text
+IP  CAMERA_IP  *  any  *  Deny
+```
+
+It durably saves the complete observed policy and the desired mode/deadline before removing **only that rule**. It compares all four ACL tables before and after the operation, ignoring hit counters. Router requests are bounded and indexed deletes are never automatically retried after ambiguous transport failures. No ACL list is cleared, no broad allow is inserted, and existing RTSP/ONVIF allowances and router-service restrictions are preserved.
+
+Private snapshots, intent records and per-router locks persist under `.local/data/firewall/`, alongside the database mount. Interrupted enables are restored conservatively, including an uncommitted persistent enable. Committed persistent modes survive restart. Do not delete the state files while access is allowed or switch the configured router/camera identity during an open window.
+
+Do not edit router ACLs, run the standalone CLI, or operate another controller concurrently with the console. The service serializes its own requests and worker, but the firmware provides no atomic compare-and-delete transaction with other administrators; an external edit can still race an indexed deletion. On policy drift, the console reports unknown rather than overwriting whole ACL lists. A restore may put the camera deny back but still report drift because other rules differ.
+
+## Verification and limitations
+
+- Status describes **observed IPv4 rule state**, not an Internet reachability test or a complete security audit. An earlier broad allow, an incorrect camera reservation, address spoofing, or IPv6 can defeat the intended boundary.
+- Loss of API power/process, router connectivity, or a full/unwritable state volume can delay restoration. The worker retries while running and recovers temporary/interrupted windows on restart; there is no router-side expiry or hard safety guarantee. Check the router manually if restoration is unknown or overdue.
+- Persistent access permits uploads indefinitely. Prefer temporary access when provisioning or using the vendor app.
+- Keep the console private and authenticated. If using the explicit LAN HTTP exception, console credentials and session cookies also travel unencrypted.
+- Compose gives API (firewall/ONVIF) and media (RTSP) egress-capable Docker connectivity. The web service stays on the internal control network; no API/router/gateway management port is published. This network is not an IP allowlist—use the host/network firewall to constrain egress if required.
+
+## Checks performed
+
+The router page and camera terminal deny were inspected read-only. Tests use an in-memory fake router and synthetic HTML; no live enable/disable was performed. Verify an intentional temporary window and subsequent restoration on your deployment host before relying on the control.

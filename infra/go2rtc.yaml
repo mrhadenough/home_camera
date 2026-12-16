@@ -1,11 +1,11 @@
-# Camera-free, dormant scaffold. Never put camera credentials in this tracked file.
-# No browser proxy and no host port mappings are provided at this stage.
+# Reference only. Runtime config is generated privately by make camera-setup.
+# Never add camera credentials to this tracked file.
 api:
   listen: ":1984"
 rtsp:
   listen: ":8554"
 webrtc:
-  listen: ":8555"
+  listen: ""
 streams: {}
 log:
-  level: warn
+  level: disabled

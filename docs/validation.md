@@ -2,31 +2,68 @@
 
 ## Scope
 
-The **camera-free foundation** is implemented, not the live-camera MVP. No camera hardware version, firmware, RTSP codecs, ONVIF services, native events or tracking behavior has been verified. No camera credentials were used. No motor or settings commands were sent.
+Live media and core controls are implemented alongside default demo mode and optional ESP32 firewall control. The operator reports visible real camera video. Authenticated ONVIF identified the C200C and its PTZ capabilities; explicitly authorized actual API pan/tilt tests changed the camera-reported positions and acknowledged Stop, with stable subsequent positions. No independent visual/mechanical safety guarantee is claimed; audio, recording and motion handling remain unverified. No further movement commands were sent after the operator reported two high-pitched noises. Passwordless console login is an explicit, default-off opt-in and does not disable camera authentication.
 
-## Checks performed
+## Current live-media checks
+
+- **Backend: 226 tests passed, 2 optional pipeline tests skipped by default.** Covers private configuration/rotation, session revocation, codec negotiation/redaction, bounded buffers, ONVIF digests/NAT paths/XML limits, non-queued movement and Stop recovery. Passwordless-mode tests cover literal-only opt-in, exact-Origin POST bootstrap, read-only GET, cookie reuse, CSRF/Host/session guards, WebSocket logout revocation and mode-change invalidation. PTZ tests cover canonical `PT1S` serialization, the real 1–600 s advertised range with a hard one-second camera cap, upward rounding, independent short dispatch deadlines, stalled-send interruption, preventing implicit reconnect between expired header/body writes, longer acknowledgement waits and failed-Stop inhibition.
+- **Frontend: 165 tests passed; TypeScript and production build passed.** Includes MSE queue/pruning/cleanup, negotiated H.264 variants, no false Live state, audio/snapshots, serialized steps/priority Stop, unsupported states and no Settings polling. Passwordless tests cover POST bootstrap, metadata validation, visible warning, ending/reconnecting sessions, mode rollback and cross-tab CSRF mismatch recovery without automatically replaying commands.
+- **Two optional real pipeline/browser cases passed** using go2rtc 1.10.0, FFmpeg 7.0.2 and Google Chrome 159 on loopback only. Synthetic H.264 + native AAC and G.711-to-AAC conversion both decoded in the real browser; authenticated streaming, mute/unmute, JPEG download, Settings navigation and logout were exercised under the production CSP. Captured fMP4 also decoded with FFmpeg. Bundled Chromium lacked H.264/AAC and correctly showed Unsupported browser. This was the built UI served by the API, not the production Docker/nginx/Caddy stack.
+- **Runtime Python audit passed:** no known vulnerabilities in the current runtime lock including websockets 17.4. This does not cover OS/image packages or guarantee absence of vulnerabilities.
+- **Compose 5.8.1 configuration validation passed** for default and live-revision interpolation. Docker Engine is not installed here; container startup, actual gateway image behavior and target proxy/hardware acceptance remain open.
+
+## Earlier discovery-only camera check (read-only)
+
+- `make camera-discover` successfully read `http://192.168.1.46/mappings`, selected the C200C at `192.168.4.2`, and resolved the existing STA TCP `8554 -> camera:554` mapping automatically.
+- Real RTSP OPTIONS returned `200`; DESCRIBE returned `401 Unauthorized` with the TP-Link camera authentication challenge. The route reaches a protected camera RTSP service, but **this is not authenticated video/audio playback**.
+- The active/default private Camera Account file contained no configured account. No camera credentials were guessed or sent. The remaining stream-access prerequisite is one-time private Camera Account authorization via `make camera-connect`.
+- TCP 2020 refused connections and the router had no STA TCP mapping to camera port 2020. Disabling ACLs does not create that mapping. No ONVIF capability or motion test was possible.
+- `/firewall` was accessible and inspected only. No router mappings, firewall rules or motor settings were changed; firewall adjustments remain deferred until authenticated camera playback is verified.
+- Docker is unavailable in this execution environment, so starting/recreating the production console must be done on the deployment host. Frontend/backend tests and build were rerun here; the earlier optional synthetic pipeline/browser runs were not rerun in this discovery change.
+
+## Earlier PTZ connection repair and read-only hardware checks
+
+- After the operator reported visible video, installed STA TCP `192.168.1.46:2020 -> 192.168.4.2:2020`. Added ingress allows for the existing RTSP clients (`192.168.1.43`, `.49`, `.39`) and a port-2020 deny for everyone else **before** exposing the mapping; added corresponding camera-return allows. Existing rules were preserved; no outbound Internet-policy change or public WAN forwarding was performed. Every ACL and mapping write was read back and checked, with a private before-change snapshot in `.local/data/ptz-network/`.
+- The saved managed Internet-access policy exactly matched the pre-PTZ rules. Backed it up and extended both its blocked/allowed snapshots by precisely the seven new PTZ rules under the existing router-state lock; retained the persistent-access intent unchanged. `CameraFirewall.status()` verifies `allowed / persistent`, so the new control rules do not break the existing toggle's exact-policy checks.
+- Authenticated read-only ONVIF discovery identified **Tapo C200C / hardware 5.0 / firmware 1.5.7 Build 260918 Rel.63858n**. It advertises continuous velocity −1…1 and timeout range **PT1S–PT600S**. Fixed the old exact-250-ms capability gate: the camera now gets a supported one-second fallback while the local step/watchdog remains 250 ms.
+- Saved the verified ONVIF endpoint in a new private paired secret revision, preserving the existing RTSP account. The actual `LiveCamera.status()` adapter path reports **PTZ supported** after authenticated discovery. No movement or Stop commands were sent; physical operation is not yet validated.
+- Backend 206 tests and frontend 157 tests pass; TypeScript, production build and diff checks pass. Docker remains unavailable here: on the deployment host run **`make up`**, then **Refresh camera**, and observe one directional click followed by Stop with the mechanism clear. Do not rerun credential setup.
+
+
+## Actual movement debugging and passwordless mode
+
+- On the operator's explicit instruction to debug movement, reproduced a real camera HTTP `500` for `ContinuousMove` with `PT1.000S`. The equivalent canonical `PT1S` returned `200`; this firmware-specific serialization issue was not detected by earlier read-only capability checks. A separate Stop acknowledgement exceeded the previous 500 ms transport budget. Canonical serialization and separate dispatch/acknowledgement deadlines address both failures without lengthening the requested 250 ms step or one-second camera fallback.
+- Tested the actual camera through the corrected FastAPI app using a passwordless session and real Origin/CSRF handling (isolated temporary session database, no media or firewall mutations). Right pan: API `200 accepted`, camera-reported x `0.575410 -> 0.560514`. Up tilt: API `200 accepted`, y `0.116770 -> 0.145845`. Explicit Stop returned `200` after each. Post-Stop position was unchanged across later readings. These are real camera responses, not a simulator or an independent optical/mechanical measurement.
+- The operator heard two high-pitched noises around the pan/tilt tests. Their cause was not independently identified. No more movement commands were sent afterward; remaining checks were offline tests/review/build.
+- Added `APP_DISABLE_AUTH=1` console-password bypass, enabled in the private local `.env` as requested; committed defaults remain `0`, binding stays `127.0.0.1`. Camera credentials, session cookies, exact Origin, CSRF and WebSocket revocation remain required. Anyone able to reach the console can bootstrap access; Tailscale/proxy restrictions are external requirements. Auth-mode changes revoke old cookies. The UI warns and offers explicit reconnect after expiry or cross-tab CSRF mismatch.
+- The existing deployed API on the homeserver still returned `405` for the newly added `POST /api/session`: it has **not loaded this code**. Run **`make up`** on that deployment host, then reload the browser. Docker is unavailable inside this execution environment; actual production-container replacement remains unverified. No new camera setup is needed.
+
+
+## Earlier foundation/firewall checks
 
 - **Backend: 31 tests passed**, including a fresh environment installed solely from the hash-locked test dependencies. Coverage includes private endpoints, exact Origin checks, CSRF-protected logout, login limits, session token hashing/rotation/expiry, persistence across app restart, revocation after password changes, secure HTTPS cookie flags, bounded chunked bodies, Unicode passwords, secret-free validation errors, demo capabilities and private setup file permissions/UID validation.
+- **Startup/HTTP opt-in regression checks: 48 backend tests passed** in the existing test environment. Includes Make setup-before-start ordering/failure behavior, preservation of existing credentials/configuration, literal `APP_ALLOW_INSECURE_HTTP=1` opt-in, HTTP login/session/CSRF logout, unchanged Host/Origin checks and Secure HTTPS cookies with the opt-in both enabled and disabled. Docker startup and the homeserver Caddy route could not be exercised from this environment.
+- **Firewall integration regression checks: 85 backend and 98 frontend tests passed**, with TypeScript checks and the frontend production build. Offline tests cover both access modes, durable intent/snapshot-before-delete, exact-policy verification, ambiguous delete recovery, expiry, early restoration on restart/shutdown, retries after failed restart recovery, persistent access across restart, concurrent enables, drift/corrupt state, session/Origin/CSRF/confirmation, secret non-disclosure and fail-closed UI refresh. The Settings card fetches on entry/manual refresh, not periodically; tests verify no background requests, fresh reads on re-entry and stable details during pending requests. The live router at its reserved IP was inspected read-only and the packaged adapter reported the camera deny present. No live firewall mutation was performed; new Compose network/secret wiring still needs target-host validation.
 - **Frontend: 33 tests passed**, covering login failures/retry, disabled controls and explanations, no credential/token browser storage, navigation, unavailable versus empty history, resource retry, expired sessions, logout errors/CSRF and strict demo response validation. `npm ci`, TypeScript checks and the Vite production build passed. `npm audit` reported zero known vulnerabilities.
 - **Real Chromium smoke passed** against the real FastAPI backend and Vite frontend: wrong and successful login, seven unknown capabilities, disabled recording/audio/PTZ/tracking/snapshot controls, History/Settings navigation, session persistence on page reload, successful logout and subsequent unauthorized camera access. No JavaScript page errors. Desktop 1440px and mobile 390px screenshots were inspected; mobile had no horizontal overflow. No simulated stream was used.
-- **Compose configuration validated** with standalone Docker Compose 5.8.1, including the optional empty `media-scaffold` profile. The Docker Engine is not installed here, so this is schema/interpolation validation only, not a container startup test.
+- **Original Compose scaffold validation** used standalone Docker Compose 5.8.1 before live media integration; the current configuration was revalidated as described above. No Docker Engine startup test was performed here.
 - **Python audits:** both runtime and test dependency locks had no known vulnerabilities in the advisory database at implementation time.
 - **Read-only security review:** fixed stale nginx service resolution after API recreation, setup UID/GID mismatches and password/request-size mismatch. No additional actionable auth/session/CSRF or SQLite-lifecycle findings were reported by that review. It is not a penetration test.
 
 ## Still required before deployment acceptance
 
-- Run `docker compose up --build -d`, verify health checks and exercise login/logout through the actual nginx edge. Validate non-root bind-mount/secret ownership on the target Linux host, startup/recreation/restarts, runtime Docker DNS and production CSP/asset loading.
+- On the deployment host, run `make camera-connect` (auto-discover, privately authorize once, start), verify health/login, actual MSE playback/audio/snapshots through nginx/Caddy, and an intentional temporary firewall window plus restoration. Validate private file ownership and secret revision rotation, API/media LAN egress, restarts, DNS and production CSP. Before any motor test, configure the separate TCP 2020 route and observe one bounded step and Stop.
 - Scan built API/web images and any enabled gateway image for OS/bundled-library vulnerabilities. Dependency audits do not scan container images.
-- Configure and test HTTPS before non-loopback LAN/VPN access. Confirm the trusted external origin, forwarded Host, Secure cookie and proxy/network restrictions. This foundation does not include TLS termination.
+- Configure and test HTTPS before normal non-loopback LAN/VPN deployment. Confirm the trusted external origin, forwarded Host, Secure cookie and proxy/network restrictions. This foundation does not include TLS termination. The explicit trusted-LAN HTTP exception is documented in [setup](setup.md#optional-trusted-lan-http); it deliberately accepts unencrypted credentials/session traffic and does not replace HTTPS deployment validation.
 - Validate actual target desktop/mobile browsers. The local browser smoke was Chromium only, using the development proxy rather than the production edge.
 - Collect hardware version/firmware and run the read-only camera diagnostic gate before implementing/enabling live media or physical controls.
 - Implement and test recording/media/events/retention. There are no playable clips, HTTP Range endpoints, automatic recordings or motion buffers yet. Motion recording remains unarmed; no storage/retention defaults have been silently chosen.
 
 ## Next implementation slice
 
-1. Read-only, opt-in RTSP/ONVIF diagnostics with sanitized output.
-2. Private shared media gateway and authenticated browser signaling with real codec tests.
-3. Bounded PTZ and snapshots, only after explicit operator hardware testing.
-4. Manual server recordings/history, followed by verified native motion events and automatic clips.
+1. Validate the actual authenticated stream, codec/audio behavior, ESP32 throughput and bounded PTZ/Stop with the operator present.
+2. Add the supervised recording coordinator, metadata/history and crash-safe finalization.
+3. Add native motion subscriptions and recording pre/post-roll only after explicit storage/retention decisions.
+4. Add tracking/settings or alternate browser transports only after compatibility and security validation.
 
 Milestone 0 (hardware validation) and milestone 1 (live-view acceptance) in [the plan](implementation-plan.md) remain open.

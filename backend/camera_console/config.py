@@ -1,6 +1,7 @@
 """Fail-closed configuration; credentials are read from files, never API input."""
 
 from dataclasses import dataclass
+import ipaddress
 import os
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -13,8 +14,18 @@ class Settings:
     password_hash: str
     database: Path
     session_seconds: int = 12 * 60 * 60
+    allow_insecure_http: bool = False
+    router_url: str = ""
+    camera_ipv4: str = ""
+    router_password_file: Path | None = None
+    camera_mode: str = "demo"
+    camera_account_file: Path | None = None
+    media_gateway_url: str = "http://media:1984"
+    disable_auth: bool = False
 
     def __post_init__(self) -> None:
+        if type(self.disable_auth) is not bool:
+            raise ValueError("Invalid console authentication flag")
         parsed = urlsplit(self.origin)
         if (
             parsed.scheme not in {"http", "https"}
@@ -26,8 +37,32 @@ class Settings:
             or parsed.fragment
         ):
             raise ValueError("APP_ORIGIN must be an origin without a trailing slash")
-        if parsed.scheme == "http" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
-            raise ValueError("Non-loopback access requires HTTPS")
+        if (
+            parsed.scheme == "http"
+            and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}
+            and not self.allow_insecure_http
+        ):
+            raise ValueError("Non-loopback access requires HTTPS or explicit APP_ALLOW_INSECURE_HTTP=1")
+        if bool(self.router_url) != bool(self.camera_ipv4):
+            raise ValueError("Set both ESP32_ROUTER_URL and CAMERA_IPV4 to enable firewall controls")
+        if self.router_url:
+            router = urlsplit(self.router_url)
+            if (router.scheme not in {"http", "https"} or not router.hostname
+                    or router.username is not None or router.password is not None
+                    or router.path not in {"", "/"} or router.query or router.fragment):
+                raise ValueError("ESP32_ROUTER_URL must be an HTTP(S) origin without credentials")
+            router.port  # Validate malformed/out-of-range ports before any requests.
+            ipaddress.IPv4Address(self.camera_ipv4)
+        if self.camera_mode not in {"demo", "live"}:
+            raise ValueError("CAMERA_MODE must be demo or live")
+        if self.camera_mode == "live" and self.camera_account_file is None:
+            raise ValueError("Live mode requires CAMERA_ACCOUNT_FILE; run the local camera setup")
+        gateway = urlsplit(self.media_gateway_url)
+        if (gateway.scheme not in {"http", "https"} or not gateway.hostname
+                or gateway.username is not None or gateway.password is not None
+                or gateway.path or gateway.query or gateway.fragment):
+            raise ValueError("MEDIA_GATEWAY_URL must be an HTTP(S) origin without credentials or a path")
+        gateway.port
         if not self.username or len(self.username) > 128:
             raise ValueError("Invalid console username")
         # Reject malformed secrets at boot, without including their contents in errors.
@@ -46,11 +81,21 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> "Settings":
-        if os.getenv("CAMERA_MODE", "demo") != "demo":
-            raise ValueError("Only CAMERA_MODE=demo is implemented; no hardware adapter is available")
+        if os.getenv("CAMERA_MODE", "demo") not in {"demo", "live"}:
+            raise ValueError("CAMERA_MODE must be demo or live")
         return cls(
             origin=os.getenv("APP_ORIGIN", "http://localhost:8080"),
             username=os.getenv("APP_USERNAME", "admin"),
             password_hash=Path(os.environ["APP_PASSWORD_HASH_FILE"]).read_text().strip(),
             database=Path(os.getenv("APP_DATABASE", "/data/console.sqlite3")),
+            # Only the literal value 1 opts into unencrypted LAN access.
+            allow_insecure_http=os.getenv("APP_ALLOW_INSECURE_HTTP", "0") == "1",
+            # Skips console password entry only; session/CSRF/origin checks remain.
+            disable_auth=os.getenv("APP_DISABLE_AUTH", "0") == "1",
+            router_url=os.getenv("ESP32_ROUTER_URL", ""),
+            camera_ipv4=os.getenv("CAMERA_IPV4", ""),
+            router_password_file=Path(value) if (value := os.getenv("ESP32_ROUTER_PASSWORD_FILE")) else None,
+            camera_mode=os.getenv("CAMERA_MODE", "demo"),
+            camera_account_file=Path(value) if (value := os.getenv("CAMERA_ACCOUNT_FILE")) else None,
+            media_gateway_url=os.getenv("MEDIA_GATEWAY_URL", "http://media:1984"),
         )

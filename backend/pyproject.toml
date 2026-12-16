@@ -7,7 +7,7 @@ name = "tapo-console-api"
 version = "0.1.0"
 description = "Local single-camera console: camera-free foundation"
 requires-python = ">=3.13"
-dependencies = ["fastapi==0.168.1", "uvicorn==0.57.0"]
+dependencies = ["fastapi==0.168.1", "uvicorn==0.57.0", "websockets==17.4"]
 
 [project.optional-dependencies]
 test = ["httpx2==2.18.1", "pytest==9.2.0"]

@@ -1,0 +1,118 @@
+# Live video, audio, snapshots and bounded pan/tilt
+
+This slice implements an opt-in live camera path. Demo remains the default. Recording, automatic tracking, motion subscriptions, home/presets, two-way talk and camera settings are not implemented.
+
+## Discover and connect (no manual endpoint entry)
+
+Discovery and authorization are different: discovery finds the camera's network route; it cannot retrieve or bypass the camera password. The ESP32 already knows its connected devices and port forwards, so we read those tables instead of relying on multicast ONVIF discovery across NAT.
+
+As your regular Linux user:
+
+```sh
+make camera-discover             # read-only check, no camera credentials or configuration writes
+make camera-connect              # discover, authorize privately once, then start the console
+```
+
+The router address comes from the existing `ESP32_ROUTER_URL` in `.env` (environment overrides it). `CAMERA_IPV4`, when configured, selects the camera behind that router. Without a configured router, connection asks for one router address, not separate RTSP/ONVIF URLs. To inspect another router without saving anything:
+
+```sh
+python3 scripts/configure_camera.py --discover-only --router-url http://ESP_UPLINK_IP
+```
+
+Discovery reads the ESP32's `/mappings` page, resolves device names to camera IPs, and uses the actual STA TCP mapping to camera port 554. A mapping to port 2020 is used for ONVIF **only if it targets the same camera**. Custom external ports are respected. Multiple cameras require `--camera-ipv4 CAMERA_IP`; ambiguous mappings are not guessed. There is no subnet scan, credential probing, firewall change, automatic port forwarding or motor command. The existing private `.local/secrets/router_password` is used if router login is required, **only for the persisted `.env` router origin**; an override pointing elsewhere never inherits that password. That is separate from the Camera Account.
+
+A bounded, unauthenticated RTSP **DESCRIBE** distinguishes a reachable service requesting authentication (`401`), an available description (`200`), and connectivity/protocol failures. Neither response proves decoded video playback. An ONVIF TCP connection check likewise does not verify its credentials or capabilities. Unreachable RTSP aborts before requesting credentials or changing configuration. `make camera-discover` needs no console setup and never prompts for Camera Account credentials.
+
+On the first connection only, enter the local **Camera Account** username/password privately at the prompts. Create that account in the Tapo app if needed. It is separate from the cloud login, console password and ESP32 administrator password. Do not send it in chat or put it in `.env`, a URL argument, or Git. Password input is hidden. Existing valid private credentials are reused only for the same RTSP/ONVIF destination origins; changing destinations requires fresh authorization. Use `python3 scripts/configure_camera.py --reset-credentials` to replace them. Saved credentials are not authenticated by setup; verify actual playback after startup.
+
+`make camera-setup` remains available to discover and save configuration without starting containers; `make up` starts/recreates services separately. Ordinary `make up` preserves the camera-free demo default until a camera has been authorized.
+
+The account and gateway files are written mode `0600` into a new private `.local/secrets/cameras/REVISION/` directory, then that revision is atomically selected in `.env`. Both Compose secrets reference the same immutable revision, so interrupted/concurrent setup cannot mix account and gateway credentials. A non-secret random revision value causes container recreation after configuration changes. Console credentials, database and unrelated `.env` settings are preserved.
+
+The gateway file necessarily contains a credential-bearing RTSP URL; the account file necessarily contains the plaintext camera password for ONVIF authentication. These private, ignored files are not console password hashes. Older revisions retain credentials: keep the entire directory private and remove unused revisions deliberately only after container recreation/backups. Empty revision `0` is inert.
+
+For direct cameras, unsupported router firmware, or offline manual configuration:
+
+```sh
+make setup
+python3 scripts/configure_camera.py --manual
+# Or specify non-secret endpoints directly:
+python3 scripts/configure_camera.py \
+  --rtsp-url rtsp://ESP_UPLINK_IP:8554/stream1 \
+  --onvif-url http://ESP_UPLINK_IP:2020/onvif/device_service
+make up
+```
+
+An explicit RTSP URL bypasses discovery. An explicit empty `--onvif-url ''` disables PTZ. The manual path makes no device requests. Use a reserved router IP rather than depending on `.local` discovery inside Docker. Credentials are never returned to the browser. Gateway logging is disabled because upstream errors can contain credential-bearing source URLs.
+
+## ESP32 mappings and firewall
+
+The existing RTSP path is:
+
+```text
+homeserver -> ESP_UPLINK_IP:8554 -> CAMERA_IP:554
+```
+
+Use TCP/interleaved media; go2rtc's native RTSP client defaults to TCP. No UDP camera mappings or public WAN forwarding are needed. Backchannel is disabled. Browser audio listening is not two-way talk.
+
+For pan/tilt, the server must also reach camera TCP **2020**. Before enabling the mapping, add these ordered rules using the homeserver's actual LAN source address (standard Docker bridge traffic normally appears as the host address):
+
+| Location | Protocol / rule |
+| --- | --- |
+| `to_esp`, before the corresponding deny | Allow TCP `SERVER_IP:* -> ESP_UPLINK_IP:2020` |
+| `to_esp`, after authorized client allows | Deny TCP `any:* -> ESP_UPLINK_IP:2020` |
+| `to_ap`, before the final camera-wide deny | Allow TCP `CAMERA_IP:2020 -> SERVER_IP:*` |
+| ESP32 mapping, after ACLs are ready | STA TCP `2020 -> CAMERA_IP:2020` |
+
+Do not clear ACLs or remove the final camera Internet deny. The optional Internet toggle is independent and is not required for local streaming/control. Use the existing [ESP32 guide](ESP32_CAMERA_SETUP.md) for reservation and rule-order safeguards. These ACLs are stateless and IP-based, not an identity guarantee or a substitute for the server firewall.
+
+After the operator confirmed actual video playback, the missing STA TCP `2020 -> C200C:2020` mapping was added. Before exposing it, control-port allows were added for the same three clients already authorized for RTSP, followed by a port-2020 deny for other sources; matching camera-side return allows were also added. Existing rules were retained, with a private before-change snapshot under `.local/data/ptz-network/`. No main-router/WAN forwarding or motor command was used.
+
+The existing managed Internet-access snapshot was backed up and extended by exactly the seven new control-port rules under the router-state lock. Its persistent-access choice was unchanged, and the Internet-toggle status still verifies successfully; future block restoration retains the new control allowances.
+
+The real Camera Account authenticates over ONVIF. Discovery identified **Tapo C200C, hardware 5.0, firmware 1.5.7 Build 260918 Rel.63858n**, with continuous pan/tilt and a timeout range of **1–600 seconds**. After explicit authorization to debug physical movement, actual API pan/tilt tests revealed that this firmware rejects fractional integral timeout syntax (`PT1.000S`, HTTP 500), but accepts the equivalent canonical `PT1S`. The client now emits canonical durations. Stop is still dispatched at the requested 250 ms step, but command/Stop acknowledgements may take up to 1.5 seconds over the ESP32; dispatch cancellation and the camera's one-second fallback remain independent of acknowledgement wait time.
+
+The corrected code was tested through the actual console API with a passwordless session, Origin/CSRF checks and the saved Camera Account: both right-pan and upward-tilt returned `200 accepted`, each changed the corresponding camera-reported position, and explicit Stop returned `200`. Subsequent reported positions were stable. The operator heard two high-pitched noises around those two tests; their cause was not independently identified, and no further movement tests were sent afterward. This is camera-reported motion evidence, not an independent visual/mechanical safety guarantee.
+
+A private paired secret revision includes the verified ONVIF endpoint. Run **`make up`**, then reload the UI, to load the updated code and configuration. No camera credential re-entry is needed. The optional [passwordless console flag](setup.md#optional-passwordless-console-on-loopback--tailscale) is separate from the camera's own authentication.
+
+## Browser behavior
+
+Live playback uses **MSE/fMP4 over an authenticated same-origin WebSocket**, not WebRTC. This works over the explicit trusted-LAN HTTP exception as well as HTTPS, without opening gateway or ICE ports. Prefer HTTPS for deployment. Use an H.264-capable browser with MediaSource; not all Chromium distributions include H.264/AAC decoders. Unsupported browsers are reported, not silently shown as live. Safari/iOS need separate validation; there is no HLS/WebRTC fallback in this slice.
+
+The player:
+
+- Starts muted and marks **Live** only after decoded video is actually playing.
+- Offers explicit Unmute/Mute when audio is negotiated. The private gateway can convert G.711 audio to AAC through FFmpeg while retaining native H.264 video.
+- Downloads **Snapshot** as a JPEG of the currently displayed frame, not a server recording or separate camera snapshot request.
+- Has manual reconnect and camera diagnostics refresh. There is no periodic page/firewall polling. Pending MSE data and retained history are bounded; navigation/logout releases the socket and object URLs.
+
+The gateway shares camera connections across viewers. The API limits simultaneous relays to four. RTSP resources, ESP32 throughput, codec compatibility and multiple-viewer behavior still need testing on the actual device.
+
+## Pan/tilt safety and limits
+
+ONVIF discovery reads device identity, media/PTZ capabilities, profile, velocity ranges, timeout range and, when available, device UTC time for WS-Security clock alignment. It never sets the clock, moves, calibrates, reboots or changes settings. Discovered service addresses are rewritten onto the configured origin for NAT; unsafe paths, redirects, XML entities and oversized responses are rejected.
+
+Directional controls are enabled only when the camera advertises suitable velocity space and a valid camera-side timeout no longer than **1 second**. Each click requests one low-speed **250 ms** pulse. The independent server Stop watchdog and final Stop still use the requested step duration; the camera Timeout is the greater of that duration and the camera's advertised minimum, rounded upward to milliseconds. The rounded value must stay within the advertised maximum and the one-second safety cap. Thus this C200C receives a one-second fallback timeout, not an unsupported 250 ms timeout or its ten-minute maximum. If Stop cannot reach the camera, movement may last up to the fallback timeout; physical stopping is not guaranteed by software. Concurrent moves are rejected, not queued; Stop is prioritized and invalidates pending dispatches. A failed Stop inhibits more movement until a successful explicit Stop. The last-known Stop target is retained when rediscovery fails.
+
+The API requires a console session, exact Origin and CSRF token for commands, including when console password entry is disabled. Stop acceptance is a protocol acknowledgement, not independent proof of physical stopping. No client can guarantee a stop through power, network or camera failure. Keep the mechanism clear and observe the camera when using directional controls. Actual bounded movement commands were sent only during explicitly authorized debugging; no more were sent after the operator reported high-pitched noises.
+
+## Authentication and network boundaries
+
+Only `/api/live/ws` is exposed for live transport. The API accepts bounded MSE codec negotiation for a fixed `camera` alias; it does not forward arbitrary sources, gateway commands, raw errors or console cookies. Active sessions are rechecked server-side, including during negotiation/connection setup, and revoked streams are closed. Those internal auth checks are not browser polling.
+
+nginx and the Vite development proxy preserve Host/Origin and support WebSocket upgrades. An external proxy such as Caddy must also pass WebSockets and preserve the external Host/Origin. Only the authenticated web edge is published. API and media have LAN egress; gateway management, RTSP and WebRTC ports have no host mappings. Egress-capable Docker networks are not destination allowlists: constrain them with the host/network firewall if required.
+
+## Reproducible offline integration checks
+
+The default pytest suite uses fake camera/gateway/HTTP transports. Optional real pipeline checks require local `go2rtc` v1.10.0 and FFmpeg binaries:
+
+```sh
+GO2RTC_BIN=/absolute/path/go2rtc \
+FFMPEG_BIN=/absolute/path/ffmpeg \
+PYTHONPATH=backend .venv/bin/pytest backend/tests/test_media_pipeline.py -q
+```
+
+They bind only loopback, generate synthetic H.264 video and AAC/G.711 audio, verify authenticated transport and logout revocation, and decode captured fragments. No real camera is used.
+
+For the optional browser smoke, install Playwright in a tooling environment, build `frontend/dist`, and also set `CAMERA_BROWSER_SMOKE=1`. Set `CAMERA_BROWSER_EXECUTABLE` to an H.264/AAC-capable Chrome executable if the bundled Chromium lacks these codecs. The smoke exercises actual video decoding, mute, JPEG download, navigation and logout with the production CSP. This does not substitute for testing the production Docker/nginx/Caddy deployment or actual camera motors.

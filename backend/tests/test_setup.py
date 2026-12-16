@@ -31,10 +31,23 @@ def test_setup_creates_private_hash_not_plaintext(setup_module, monkeypatch, cap
     assert stat.S_IMODE(secret.stat().st_mode) == 0o600
     assert stat.S_IMODE(secret.parent.stat().st_mode) == 0o700
     assert "APP_UID=1000" in (root / ".env").read_text()
+    assert "APP_ALLOW_INSECURE_HTTP=0" in (root / ".env").read_text()
+    router_secret = root / ".local/secrets/router_password"
+    assert router_secret.read_text() == ""
+    assert stat.S_IMODE(router_secret.stat().st_mode) == 0o600
+    router_secret.write_text("existing-router-password")
     assert password not in capsys.readouterr().out
     previous = secret.read_text()
-    setup_module.main()
+    env = root / ".env"
+    env.write_text(env.read_text().replace("APP_USERNAME=admin", "APP_USERNAME=operator"))
+    previous_env = env.read_text()
+    with monkeypatch.context() as no_prompt:
+        no_prompt.setattr(setup_module, "getpass", lambda prompt: pytest.fail("existing credentials must not prompt"))
+        setup_module.main()
     assert secret.read_text() == previous
+    assert env.read_text() == previous_env
+    assert router_secret.read_text() == "existing-router-password"
+    assert stat.S_IMODE((root / ".local/data").stat().st_mode) == 0o700
     monkeypatch.setattr(sys, "argv", ["setup.py", "--reset-password"])
     setup_module.main()
     assert secret.read_text() != previous

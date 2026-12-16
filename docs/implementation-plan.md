@@ -1,6 +1,6 @@
 # Implementation plan
 
-**Current phase: camera-free foundation.** Research is complete enough to scaffold with mocks. Login/session API, demo capability boundary, responsive UI and Docker configuration are implemented; no physical-camera tests have run. Milestone 0's hardware gate and milestone 1's live-media acceptance remain open. See [validation status](validation.md).
+**Current phase: opt-in live implementation; hardware acceptance pending.** Authentication, demo/live UI, MSE video/audio, browser snapshots, bounded ONVIF pan/tilt and optional ESP32 firewall controls are implemented. Synthetic go2rtc/FFmpeg and browser checks are available. No authenticated stream or physical motor action has been verified on the actual C200C. Milestone 0's hardware gate and milestone 1's production/hardware acceptance remain open. See [live setup](live-camera.md) and [validation status](validation.md).
 
 ## 0. Validate the actual camera
 
@@ -24,7 +24,7 @@ With explicit operator participation, test bounded pan/tilt and tracking-toggle 
 - Pin versions, choose a maintained Python/ONVIF client, and isolate blocking camera calls.
 - Add secret-file configuration, login/session security, health checks and explicit network mappings.
 - Implement camera diagnostics, capability state and a responsive Live screen.
-- Implement authenticated WebRTC signaling with a tested MSE fallback and audio unmute.
+- Implement authenticated live transport and audio unmute. MSE is implemented; WebRTC/fallback transport work remains open.
 - Implement safe pan/tilt using whichever bounded operation is exposed. For continuous movement, use short movement timeouts plus Stop on release/disconnect; never depend solely on browser pointer-up.
 - Add snapshot capture and explicit reconnect/offline UI.
 
@@ -76,11 +76,11 @@ Failure of an experiment must not disable live video, manual recording or standa
 
 ```text
 frontend/             React/TypeScript console and UI tests
-backend/              FastAPI demo adapter, session service and API tests
-infra/                Edge configuration and empty media gateway scaffold
-scripts/              Private local credential setup
+backend/              FastAPI sessions, live/demo adapter, ONVIF and media relay
+infra/                Edge configuration and private media gateway reference
+scripts/              Private local console/camera configuration
 docs/                 Research, architecture, setup and validation reports
-compose.yaml          Loopback-only demo deployment; no hardware integration yet
+compose.yaml          Authenticated edge, API and private gateway deployment
 ```
 
 ## Open decisions

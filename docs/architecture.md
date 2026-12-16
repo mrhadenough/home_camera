@@ -1,6 +1,6 @@
 # Proposed architecture
 
-Target architecture for one C200C, one Linux Docker host and a small number of browser viewers. Only the camera-free foundation is implemented so far: React UI, FastAPI session/capability endpoints, SQLite sessions and edge configuration. The media gateway is an optional empty scaffold, not an integrated playback path. Camera adapters, recorder, events, retention and browser media transports remain planned.
+Target architecture for one C200C, one Linux Docker host and a small number of browser viewers. Authentication, demo/live capability reporting, optional ESP32 firewall control, authenticated MSE/fMP4 playback, browser snapshots and bounded ONVIF pan/tilt are implemented. The private gateway can convert incoming audio to AAC. Recording, events, retention, tracking/settings and WebRTC/HLS remain planned. See [live setup](live-camera.md) and [validation status](validation.md); actual-camera playback and motor acceptance remain open.
 
 ## Stack
 
@@ -35,7 +35,7 @@ The browser cannot play an RTSP URL directly. Camera connections and credentials
 
 ## Browser playback
 
-- Prefer low-latency WebRTC; validate H.264 profile and browser support on the real stream.
+- Current transport is authenticated MSE/fMP4 over WebSockets, selected to work through the existing HTTP reverse proxy without public media ports. WebRTC remains a future low-latency option; actual H.264 and browser support still require target-device validation.
 - Provide a tested MSE fallback where supported. If necessary, add HLS later; do not silently assume one transport works in every browser.
 - Preserve H.264 video without transcoding where possible. Audio codec inspection determines whether FFmpeg must convert audio for WebRTC or MP4 playback.
 - Start live playback muted and provide an explicit unmute button, consistent with browser autoplay rules.

@@ -2,14 +2,14 @@
 
 ## Foundation choices
 
-- Python **3.13**, FastAPI **0.168.1**, Uvicorn **0.57.0**. Runtime dependencies are fully pinned with hashes in `backend/requirements.lock`; test dependencies are in `backend/requirements-test.lock`. The demo adapter uses no ONVIF or unofficial Tapo client yet.
+- Python **3.13**, FastAPI **0.168.1**, Uvicorn **0.57.0**, websockets **17.4**. Runtime dependencies are fully pinned with hashes in `backend/requirements.lock`; test dependencies are in `backend/requirements-test.lock`. The bounded ONVIF adapter uses only the standard library, fixed endpoints and inline SOAP—no runtime WSDL download or unofficial Tapo client.
 - React/TypeScript/Vite versions and transitive dependencies are pinned in `frontend/package.json` and `frontend/package-lock.json`. Use `npm ci`, not an unreviewed upgrade during deployment.
-- Docker base images are pinned by both tag and multi-platform digest in the Dockerfiles. The empty optional media scaffold uses **go2rtc 1.10.0** by digest. Upstream binary location and config flags were checked against its tagged Dockerfile.
-- No FFmpeg recording process is implemented in this foundation. The go2rtc image bundles FFmpeg but is not started in the default deployment.
+- Docker base images are pinned by both tag and multi-platform digest. The private **go2rtc 1.10.0** gateway is also pinned by digest. Its tagged MSE protocol, native TCP RTSP transport, JSON/YAML configuration, disabled logging and bundled FFmpeg were checked against upstream sources.
+- FFmpeg is used on demand by the gateway for audio conversion. No server recording process is implemented. An empty generated gateway configuration is inert in default demo mode.
 
 ## Licenses
 
-FastAPI, React, Vite and go2rtc use MIT licenses; Python is PSF-licensed; Uvicorn and nginx use BSD-family licenses; TypeScript is Apache-2.0. Image operating-system packages, transitive libraries and bundled FFmpeg have their own licenses. In particular, review the actual FFmpeg build flags and GPL/LGPL obligations before redistributing recording/media images. This summary is not a full SBOM or a redistribution clearance.
+FastAPI, React, Vite and go2rtc use MIT licenses; Python is PSF-licensed; websockets, Uvicorn and nginx use BSD-family licenses; TypeScript is Apache-2.0. Image operating-system packages, transitive libraries and bundled FFmpeg have their own licenses. Review the actual FFmpeg build flags and GPL/LGPL obligations before redistributing media images. Test-only browser/FFmpeg tools are not runtime Python dependencies. This is not a full SBOM or redistribution clearance.
 
 ## Audits and upgrades
 

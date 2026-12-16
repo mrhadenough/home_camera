@@ -2,7 +2,7 @@
 
 A self-hosted web interface being built for one TP-Link Tapo C200C camera: live video and audio, manual and motion-triggered recordings, recording history, pan/tilt controls, and supported camera settings.
 
-**Status: camera-free foundation implemented.** Login, persistent sessions, a responsive Live/History/Settings console, explicit capability states, and a Docker deployment scaffold are available. **Real video/audio, recording, camera control and motion events are not implemented yet.** Nothing is hardware verified.
+**Status: live streaming and core controls implemented.** The console supports MSE video/audio, browser-frame snapshots, bounded ONVIF pan/tilt with Stop, and optional ESP32 Internet-access controls. The operator reports visible real video; actual pan/tilt API tests returned success, changed camera-reported positions and acknowledged Stop. Independent visual/mechanical safety and real audio still need validation. Demo remains the default until camera authorization. **Server recording, tracking, motion events and advanced camera settings are not implemented.**
 
 ## Agreed scope
 
@@ -15,17 +15,31 @@ A self-hosted web interface being built for one TP-Link Tapo C200C camera: live 
 
 ## Run the camera-free demo
 
-Requires Linux, Python 3.13+ for credential setup, Docker Engine and Docker Compose v2.
+Requires Linux, Make, Python 3.13+ for credential setup, Docker Engine and Docker Compose v2.
 
 ```sh
-python3 scripts/setup.py          # choose a new console password, NOT a Tapo password
-docker compose up --build -d
+make up                          # first run: choose a new console password, NOT a Tapo password
 ```
 
-Open **http://localhost:8080** and sign in as `admin` with the console password you chose. The setup script creates private, ignored credential/data files and records your UID/GID in `.env`. No default password and no camera credentials are included. Keep the default loopback binding until HTTPS access has been configured.
+Open **http://localhost:8080** and sign in as `admin` with the console password you chose. The setup script creates private, ignored credential/data files and records your UID/GID in `.env`. No default password and no camera credentials are included. Keep the default loopback binding until you configure HTTPS or explicitly opt into [trusted-LAN HTTP](docs/setup.md#optional-trusted-lan-http), which sends passwords and session cookies unencrypted.
+
+`make up` runs the idempotent setup, then builds and starts the containers in the background. Later runs keep your existing credentials and `.env` without prompting. Run it as your regular user, without `sudo`. Use `make down` to stop the containers without deleting data. Compose manages the API/web services, health checks, secrets and persistent storage; Make is just the entry point.
 
 See [setup and development](docs/setup.md) for tests, password reset and deployment limitations. See [validation status](docs/validation.md) for what has actually been checked.
 
+For trusted loopback/Tailscale-only access, the optional `APP_DISABLE_AUTH=1` flag skips console login while retaining session/Origin/CSRF checks. It does not disable camera authentication. Anyone reaching the console can view/control it; see [passwordless setup and access restrictions](docs/setup.md#optional-passwordless-console-on-loopback--tailscale).
+
+For temporary or persistent camera Internet access, see [ESP32 firewall control](docs/camera-firewall.md). It is disabled until the router and camera addresses are configured.
+
+
+## Connect the camera
+
+```sh
+make camera-discover             # automatically find the mapped camera; read-only diagnostics
+make camera-connect              # enter the Camera Account privately once, then start
+```
+
+Endpoints are discovered from the configured ESP32's connected-device and port-forwarding tables; no manual RTSP/ONVIF URL entry is needed. Discovery cannot retrieve the camera password: the local Camera Account is still needed once, then reused privately. ONVIF/PTZ needs a separate TCP 2020 mapping; disabling firewall rules does not create one. See [live camera discovery and control safety](docs/live-camera.md). Do not send the Camera Account password in chat.
 
 ## Read first
 
