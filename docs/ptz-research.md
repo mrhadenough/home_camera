@@ -62,9 +62,9 @@ This is substantially more specific than the assumption “slower is quieter.”
 
 ## Noise mitigation prepared here
 
-The previous normalized velocity 0.3 remains the default. **Settings → Pan & tilt speed** allows an explicitly chosen 0.1–1.0 value for a later supervised comparison, without editing source or removing Stop/time bounds. Saved preferences override the legacy `PTZ_VELOCITY` first-run default. This is a **testable profile option, not an automatic quiet setting**; changing speed changes travel and can still buzz. No value was selected or tested on the disabled camera.
+The operator subsequently verified that camera movement works and that 100% speed eliminates the noise on this camera. The default normalized velocity is now 1.0 (100%). **Settings → Pan & tilt speed** still allows 0.1–1.0 without removing Stop/time bounds. Saved preferences override the legacy `PTZ_VELOCITY` first-run default; existing saved values are not overwritten. This operator result is not a universal acoustic guarantee. No camera movement was sent while changing the default.
 
-The defensible acceptance sequence, once the operator returns, is to verify the dispatch repair first with the mechanism clear, then compare one controlled command path at a time. Native discrete-step integration is the next candidate if stock ONVIF remains noisy. Do not run homing, calibration, patrol, full upstream test suites or an automatic speed sweep to investigate sound.
+If unusual sound returns, stop directional testing and compare one controlled command path at a time under supervision. Native discrete-step integration remains a candidate if stock ONVIF is noisy. Do not run homing, calibration, patrol, full upstream test suites or an automatic speed sweep to investigate sound.
 
 ## Remaining features and acceptance boundaries
 

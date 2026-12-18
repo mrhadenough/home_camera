@@ -2,7 +2,23 @@
 
 ## Scope
 
-Live video/microphone audio are operator-confirmed. Earlier authenticated ONVIF pan/tilt tests changed camera-reported positions and acknowledged Stop, but independent mechanical/acoustic safety is not established. The operator supplied a deployed HTTP 502 / `ContinuousMove ... cancelled_or_timed_out, 440 ms` failure, then disabled the camera. All subsequent work was offline: no camera/router requests, movement, calibration, firmware or credential changes. Recording/history and native events remain hardware-unverified; events and automatic motion clips start off. Passwordless login remains an explicit deployment opt-in and does not disable camera authentication.
+The operator confirms live video, microphone audio, manual video/audio recording, and working pan/tilt; 100% movement speed eliminated the noise on this camera and is now the default. Events and automatic motion clips remain default-off for new installations. Passwordless login remains an explicit deployment opt-in and does not disable camera authentication. Earlier offline-only notes below describe their historical test phases, not the latest authorized event-port investigation.
+
+## Motion event delivery investigation
+
+The operator enabled both event subscriptions and motion recording, but no clip appeared after a hand wave. Saved preferences confirmed both flags were armed, and persisted event history was empty. Live, non-movement diagnostics reproduced two compatibility failures: the C200C returns a root subscription path `/event-1024_1024` rejected by the former `/onvif/`-only validator, and advertises a separate event listener on TCP1024 rather than control TCP2020. Sending pulls through 2020 timed out.
+
+The client now accepts only the narrowly bounded Tapo root subscription form and uses an explicitly configured, independent same-host/scheme subscription origin. It never trusts advertised authorities or changes motor transport bounds. After explicit operator approval, a server-only ESP32 TCP1024 mapping and ordered ACL exceptions were installed with a private durable journal; the camera Internet deny and existing RTSP/2020 policy remain in place. Managed firewall snapshots and `.env` were updated. Actual creation, three empty polls, renewal and unsubscribe succeeded through the protected route. No movement, detector-setting or firmware command was sent. **Deployment recreation and a fresh physical motion-to-ready-clip retest remain required.**
+
+Offline verification after these fixes: **402 backend tests passed, 3 skipped; 239 frontend tests passed; TypeScript and production build passed.** Regressions cover root-path restrictions, fixed configured subscription origins, separate renewal/pull/cleanup routing, safe diagnostics, velocity defaults and existing motion recording behavior.
+
+
+## Compact mobile controls
+
+A six-icon Live toolbar now reveals one control panel at a time outside the video. Pan/tilt opens explicitly, with a central Stop and preserved pending/uncertain locks even after hiding or switching panels and failed camera-refresh/recovery cycles. New keyboard/focus tests cover Escape, close, panel exclusivity, repeat keys and no movement from panel navigation. **256 frontend tests pass; TypeScript and production build pass.**
+
+Mocked Chromium screenshots and geometry checks passed at **320×568, 390×844, 844×390 and 1280×900**, including passwordless-mode warnings. PTZ buttons were visible without page scrolling; recording, zoom and More panels fit without obscuring the video or introducing horizontal overflow. Short landscape and desktop layouts dock controls beside the preview. Preview footage and all browser API/stream responses were synthetic; no hardware commands were issued by these UI checks. Actual iOS/Safari playback and touch acceptance remain required after rebuild/reload.
+
 
 ## Runtime settings and minimal UI
 

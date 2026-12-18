@@ -23,6 +23,8 @@ describe('Runtime settings', () => {
   it('saves explicit switches with CSRF and disarms motion when a dependency is turned off', async () => {
     const user = userEvent.setup()
     const { onSaved } = await open()
+    expect(screen.getByRole('slider', { name: 'Pan & tilt speed' })).toHaveValue('1')
+    expect(screen.getByText('100%')).toBeInTheDocument()
     expect(screen.getByRole('checkbox', { name: 'Record on motion' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Save settings' })).toBeDisabled()
     await user.click(screen.getByRole('checkbox', { name: 'ONVIF motion events' }))

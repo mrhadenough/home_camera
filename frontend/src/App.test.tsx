@@ -86,7 +86,10 @@ describe('Camera console', () => {
     if (target === 'logout') overrides['/api/logout'] = () => response({}, 403)
     const user = userEvent.setup()
     await openConsole()
-    if (target === 'ptz') await user.click(screen.getByRole('button', { name: 'Pan left' }))
+    if (target === 'ptz') {
+      await user.click(screen.getByRole('button', { name: 'Pan & tilt controls' }))
+      await user.click(screen.getByRole('button', { name: 'Pan left' }))
+    }
     else if (target === 'logout') await user.click(screen.getByRole('button', { name: 'End session' }))
     else {
       await user.click(screen.getByRole('button', { name: 'Settings' }))
@@ -132,16 +135,27 @@ describe('Camera console', () => {
   })
 
   it('keeps all hardware controls disabled with reasons and never renders fake media or inline styles', async () => {
+    const user = userEvent.setup()
     await openConsole()
     expect(screen.getByRole('region', { name: 'Offline video placeholder' })).toHaveTextContent('not a live feed')
-    expect(screen.getAllByText('Unknown')).toHaveLength(7)
-    expect(screen.getByRole('button', { name: 'Start recording' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Start recording' })).toHaveAccessibleDescription(/Server recording and storage are not configured/)
-    for (const name of ['Snapshot', 'Audio', 'Tilt up', 'Pan left', 'Stop', 'Pan right', 'Tilt down', 'Auto tracking']) {
+    for (const name of ['Snapshot', 'Audio']) {
       const button = screen.getByRole('button', { name })
       expect(button).toBeDisabled()
       expect(button).toHaveAccessibleDescription('Not probed: no hardware adapter configured.')
     }
+    await user.click(screen.getByRole('button', { name: 'Recording controls' }))
+    expect(screen.getByRole('button', { name: 'Start recording' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Start recording' })).toHaveAccessibleDescription(/Server recording and storage are not configured/)
+    await user.click(screen.getByRole('button', { name: 'Pan & tilt controls' }))
+    for (const name of ['Tilt up', 'Pan left', 'Stop', 'Pan right', 'Tilt down']) {
+      const button = screen.getByRole('button', { name })
+      expect(button).toBeDisabled()
+      expect(button).toHaveAccessibleDescription('Not probed: no hardware adapter configured.')
+    }
+    await user.click(screen.getByRole('button', { name: 'More controls' }))
+    expect(screen.getAllByText('Unknown')).toHaveLength(7)
+    expect(screen.getByRole('button', { name: 'Auto tracking' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Auto tracking' })).toHaveAccessibleDescription('Not probed: no hardware adapter configured.')
     expect(document.querySelector('video, audio, canvas, iframe, [style]')).toBeNull()
     expect(fetchMock.mock.calls.every(([url, init]) => String(url) === '/api/session' ? init?.method === 'POST' : !init?.method || init.method === 'GET')).toBe(true)
   })
@@ -194,6 +208,7 @@ describe('Camera console', () => {
     await openConsole()
     expect(screen.getByRole('alert')).toHaveTextContent('No camera state has been assumed')
     expect(screen.getByRole('button', { name: 'Snapshot' })).toBeDisabled()
+    await userEvent.setup().click(screen.getByRole('button', { name: 'More controls' }))
     expect(screen.getAllByText('Unknown')).toHaveLength(7)
   })
 
@@ -245,6 +260,7 @@ describe('Camera console', () => {
     vi.useFakeTimers()
     try { await act(async () => { vi.advanceTimersByTime(60000) }) } finally { vi.useRealTimers() }
     expect(fetchMock).toHaveBeenCalledTimes(count)
+    await user.click(screen.getByRole('button', { name: 'More controls' }))
     await user.click(screen.getByRole('button', { name: 'Refresh camera' }))
     await waitFor(() => expect(fetchMock.mock.calls.filter(([url]) => url === '/api/camera')).toHaveLength(2))
     expect(MockSocket.instances).toHaveLength(1)
@@ -278,6 +294,7 @@ describe('Camera console', () => {
     overrides['/api/recording'] = () => response(recordingStatus)
     overrides['/api/system'] = () => response({ ...responses['/api/system'] as object, storage: { configured: true } })
     await openConsole()
+    await user.click(screen.getByRole('button', { name: 'Recording controls' }))
     expect(screen.getByRole('button', { name: 'Start recording' })).toBeEnabled()
     overrides['/api/recordings'] = () => response({ items: [recording], source: 'server' })
     await user.click(screen.getByRole('button', { name: 'History' }))
@@ -299,6 +316,45 @@ describe('Camera console', () => {
     expect(fetchMock.mock.calls.filter(([url]) => url === '/api/session')).toHaveLength(1)
   })
 
+  it.each(['pending', 'uncertain'])('preserves %s PTZ safety state through failed camera refresh and recovery', async state => {
+    mockStreamingBrowser()
+    overrides['/api/camera'] = () => response(liveCamera)
+    let finish!: (value: Response) => void
+    overrides['/api/ptz'] = () => state === 'pending'
+      ? new Promise(resolve => { finish = resolve }) : response({}, 502)
+    const user = userEvent.setup()
+    await openConsole()
+    await user.click(screen.getByRole('button', { name: 'Pan & tilt controls' }))
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Step duration' }), '100')
+    await user.click(screen.getByRole('button', { name: 'Pan left' }))
+    if (state === 'uncertain') expect(screen.getByRole('alert')).toHaveTextContent('Movement status is uncertain')
+    await user.click(screen.getByRole('button', { name: 'More controls' }))
+    overrides['/api/camera'] = () => response({}, 502)
+    await user.click(screen.getByRole('button', { name: 'Refresh camera' }))
+    await screen.findByRole('button', { name: 'Retry camera' })
+    expect(MockSocket.instances[0].close).toHaveBeenCalledOnce()
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeEnabled()
+    await user.click(screen.getByRole('button', { name: 'Pan & tilt controls' }))
+    expect(screen.getByRole('button', { name: 'Pan left' })).toBeDisabled()
+    overrides['/api/camera'] = () => response(liveCamera)
+    await user.click(screen.getByRole('button', { name: 'Retry camera' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Retry camera' })).not.toBeInTheDocument())
+    expect(MockSocket.instances).toHaveLength(2)
+    expect(screen.getByRole('button', { name: 'Pan left' })).toBeDisabled()
+    expect(screen.getByRole('combobox', { name: 'Step duration' })).toHaveValue('100')
+    expect(fetchMock.mock.calls.filter(([url]) => url === '/api/ptz')).toHaveLength(1)
+    overrides['/api/ptz'] = () => response({ status: 'accepted', action: 'stop', message: 'Accepted' })
+    await user.click(screen.getByRole('button', { name: 'Stop' }))
+    if (state === 'pending') {
+      expect(screen.getByRole('button', { name: 'Pan left' })).toBeDisabled()
+      await act(async () => finish(response({ status: 'accepted', action: 'left', message: 'stale result' })))
+    }
+    expect(screen.getByRole('button', { name: 'Pan left' })).toBeEnabled()
+    expect(screen.getByText('Stop accepted. Physical movement has not been verified.')).toBeVisible()
+    expect(fetchMock.mock.calls.filter(([url]) => url === '/api/ptz')).toHaveLength(2)
+  })
+
+
   it.each([true, false])('recovers unavailable PTZ automatically (recovery succeeds: %s) without moving or polling forever', async succeeds => {
     mockStreamingBrowser()
     const unavailable = { ...liveCamera, capabilities: liveCamera.capabilities.map(c => c.id === 'ptz' ? { ...c, state: 'temporarily_unavailable' } : c) }
@@ -308,6 +364,7 @@ describe('Camera console', () => {
     try {
       render(<App />)
       await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      fireEvent.click(screen.getByRole('button', { name: 'Pan & tilt controls' }))
       expect(screen.getByRole('button', { name: 'Pan left' })).toBeDisabled()
       for (const delay of [2500, 5000, 10000, 60000]) {
         await act(async () => { await vi.advanceTimersByTimeAsync(delay) })
@@ -331,8 +388,10 @@ describe('Camera console', () => {
       render(<App />)
       await act(async () => { await vi.advanceTimersByTimeAsync(0) })
       await act(async () => { await vi.advanceTimersByTimeAsync(2500) })
+      fireEvent.click(screen.getByRole('button', { name: 'Pan & tilt controls' }))
       expect(screen.getByRole('button', { name: 'Pan left' })).toBeDisabled()
       await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+      expect(screen.getByRole('button', { name: 'Pan & tilt controls' })).toHaveAttribute('aria-expanded', 'true')
       expect(screen.getByRole('button', { name: 'Pan left' })).toBeEnabled()
       await act(async () => { await vi.advanceTimersByTimeAsync(60000) })
       expect(calls).toBe(3)

@@ -2,7 +2,7 @@
 
 A self-hosted web interface being built for one TP-Link Tapo C200C camera: live video and audio, manual and motion-triggered recordings, recording history, pan/tilt controls, and supported camera settings.
 
-**Status: live media, bounded PTZ, manual/motion recording and native event history implemented.** The operator confirms real video **and microphone audio**. Earlier PTZ tests changed camera-reported positions and acknowledged Stop, but an unusual motor pitch remains unresolved. The 440 ms dispatch-cancellation race has an offline regression/repair; no movement was sent while the camera was disabled. Recording includes available audio, retention, authenticated playback/download and confirmed deletion. Native events and automatic motion clips start off. **Settings now controls feature switches, pan/tilt speed and recording limits without restarting. Camera-side tracking, two-way talk and camera SD history remain outside console control.**
+**Status: live media, bounded PTZ, manual/motion recording and native event history implemented.** The operator confirms video/audio, manual recording and movement; 100% PTZ speed eliminates the reported noise on this camera and is now the default. Recording includes available audio, retention, authenticated playback/download and confirmed deletion. Native events and automatic motion clips start off for new installations. The separate event-port mapping is installed with server-only access; live polling and renewal work, while a fresh physical motion-to-clip retest remains required after deployment. **Settings controls feature switches, pan/tilt speed and recording limits without restarting. Camera-side tracking, two-way talk and camera SD history remain outside console control.**
 
 ## Agreed scope
 
@@ -43,7 +43,7 @@ Endpoints are discovered from the configured ESP32's connected-device and port-f
 
 For storage limits, native event history and opt-in motion clips, see [recording/events setup and acceptance](docs/recordings-events.md). For the PTZ failure and native motor research, see [movement investigation](docs/ptz-research.md). Do not flash replacement firmware or run calibration to test motor sound automatically.
 
-The minimal UI keeps video, audio, zoom, snapshots, pan/tilt and manual recording on **Live**, recordings/events on **History**, and persistent feature switches on **Settings**. Technical diagnostics and recording limits expand on demand. A few automatic PTZ discovery retries recover transient startup failures; commands are never replayed automatically.
+The compact **Live** toolbar provides icon buttons for pan/tilt, snapshots, audio, recording, zoom and extra controls. The four-arrow icon opens the movement pad; one small panel opens at a time outside the video. Mobile portrait panels stay below the stream, while short landscape and desktop layouts dock them beside it. **History** contains recordings/events and **Settings** manages persistent feature switches. Technical diagnostics and recording limits expand on demand. A few automatic PTZ discovery retries recover transient startup failures; commands are never replayed automatically.
 
 ## Read first
 

@@ -28,7 +28,8 @@ class Settings:
     recording_min_free_bytes: int = 256 * 1024**2
     recording_retention_days: int = 7
     ffmpeg_binary: str = "ffmpeg"
-    ptz_velocity: float = 0.3
+    ptz_velocity: float = 1.0
+    onvif_events_origin: str = ""
     onvif_events_enabled: bool = False
     motion_recording_enabled: bool = False
 
@@ -92,6 +93,16 @@ class Settings:
                 or gateway.path or gateway.query or gateway.fragment):
             raise ValueError("MEDIA_GATEWAY_URL must be an HTTP(S) origin without credentials or a path")
         gateway.port
+        if not isinstance(self.onvif_events_origin, str):
+            raise ValueError("Invalid ONVIF_EVENTS_ORIGIN")
+        if self.onvif_events_origin:
+            events = urlsplit(self.onvif_events_origin)
+            if (events.scheme not in {"http", "https"} or not events.hostname
+                    or events.username is not None or events.password is not None
+                    or events.path or events.query or events.fragment):
+                raise ValueError("ONVIF_EVENTS_ORIGIN must be an HTTP(S) origin without credentials or a path")
+            if events.port is not None and not 1 <= events.port <= 65535:
+                raise ValueError("Invalid ONVIF_EVENTS_ORIGIN port")
         if not self.username or len(self.username) > 128:
             raise ValueError("Invalid console username")
         # Reject malformed secrets at boot, without including their contents in errors.
@@ -133,7 +144,8 @@ class Settings:
             recording_min_free_bytes=int(os.getenv("RECORDING_MIN_FREE_BYTES", str(256 * 1024**2))),
             recording_retention_days=int(os.getenv("RECORDING_RETENTION_DAYS", "7")),
             ffmpeg_binary=os.getenv("FFMPEG_BINARY", "ffmpeg"),
-            ptz_velocity=float(os.getenv("PTZ_VELOCITY", "0.3")),
+            ptz_velocity=float(os.getenv("PTZ_VELOCITY", "1.0")),
+            onvif_events_origin=os.getenv("ONVIF_EVENTS_ORIGIN", ""),
             onvif_events_enabled=os.getenv("ONVIF_EVENTS_ENABLED", "0") == "1",
             motion_recording_enabled=os.getenv("MOTION_RECORDING_ENABLED", "0") == "1",
         )

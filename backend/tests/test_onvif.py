@@ -126,7 +126,7 @@ def test_missing_ptz_and_incompatible_timeouts_do_not_claim_supported(rig):
 
 
 @pytest.mark.parametrize("direction,axis,sign", [("left", "x", -1), ("right", "x", 1), ("up", "y", 1), ("down", "y", -1)])
-def test_moves_are_low_velocity_bounded_and_always_stopped(rig, direction, axis, sign):
+def test_moves_default_to_full_velocity_bounded_and_always_stopped(rig, direction, axis, sign):
     client, http = rig
     client.probe()
     client.move(direction, 100)
@@ -134,7 +134,8 @@ def test_moves_are_low_velocity_bounded_and_always_stopped(rig, direction, axis,
     assert len(moves) == 1 and http.stop_seen.is_set()
     body = ET.fromstring(moves[0][2])
     velocity = body.find(f".//{{{TT}}}PanTilt")
-    assert 0 < float(velocity.get(axis)) * sign <= 0.3
+    assert float(velocity.get(axis)) == sign
+    assert float(velocity.get("y" if axis == "x" else "x")) == 0
     assert body.findtext(f".//{{{TPTZ}}}Timeout") == "PT0.1S"
     assert http.calls[-1][0] == "Stop"
 

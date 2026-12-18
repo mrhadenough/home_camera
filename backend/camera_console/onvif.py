@@ -129,7 +129,7 @@ def _seconds(value: str | None) -> float:
 
 class OnvifClient:
     def __init__(self, base_url: str, username: str, password: str, timeout: float = 1.5,
-                 *, velocity: float = 0.3):
+                 *, velocity: float = 1.0):
         try:
             parsed = urlsplit(base_url)
             if parsed.scheme not in ("http", "https") or not parsed.hostname:

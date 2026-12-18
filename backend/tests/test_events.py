@@ -41,6 +41,7 @@ class FakeClient:
         self.payload = notice()
         self.service = None
         self.fail_pull = False
+        self.subscription_address = "http://camera-lan.invalid:2020/onvif/subscription?Idx=abc-123"
 
     def clock(self):
         self.calls.append(("clock", None, None))
@@ -53,7 +54,7 @@ class FakeClient:
         if action == "GetCapabilities":
             return xml('<tds:Capabilities><tt:Events><tt:XAddr>http://camera-lan.invalid:2020/onvif/events_service</tt:XAddr></tt:Events></tds:Capabilities>')
         if action == "CreatePullPointSubscription":
-            return xml('<tev:SubscriptionReference><wsa:Address>http://camera-lan.invalid:2020/onvif/subscription?Idx=abc-123</wsa:Address><wsa:ReferenceParameters><tt:SubscriptionID>fixture-id</tt:SubscriptionID></wsa:ReferenceParameters></tev:SubscriptionReference>' + lease())
+            return xml(f'<tev:SubscriptionReference><wsa:Address>{self.subscription_address}</wsa:Address><wsa:ReferenceParameters><tt:SubscriptionID>fixture-id</tt:SubscriptionID></wsa:ReferenceParameters></tev:SubscriptionReference>' + lease())
         if action == "Renew":
             return xml(lease())
         if action == "PullMessages":
@@ -109,6 +110,50 @@ def test_subscription_pull_renew_unsubscribe_and_persistent_history(settings, ac
     second.stop()
 
 
+def test_tapo_root_subscription_pulls_motion_triggers_recording_and_unsubscribes(settings, account, monkeypatch):
+    settings.motion_recording_enabled = True
+    result, client = service(settings, account, monkeypatch)
+    client.subscription_address = "http://camera-lan.invalid:2020/event-1024_1024"
+    calls = []
+    result.on_motion = lambda: calls.append("motion") or "started"
+    result._cycle()
+    assert calls == ["motion"]
+    assert result.status()["motion_recording"]["last_result"] == "started"
+    assert result.status()["items"][0]["state"] == "active"
+    assert [(action, path) for action, path, _ in client.calls if action in {"PullMessages", "Unsubscribe"}] == [
+        ("PullMessages", "/event-1024_1024"), ("Unsubscribe", "/event-1024_1024")]
+    result.stop()
+
+
+
+def test_explicit_mapped_origin_routes_subscription_operations_separately(settings, account, monkeypatch):
+    settings.onvif_events_origin = "http://router.invalid:1024"
+    primary, subscription = FakeClient(), FakeClient()
+    primary.subscription_address = "http://camera-lan.invalid:1024/event-1024_1024"
+    origins = []
+    def transport(account, *, origin=""):
+        origins.append(origin)
+        return subscription
+    monkeypatch.setattr("camera_console.events.EventClient", transport)
+    result = Events(settings, account, client=primary)
+    subscription.service = result
+    monkeypatch.setattr(result, "_run", lambda: None)
+    result.start()
+    result.thread.join(1)
+    assert origins == [settings.onvif_events_origin]
+    assert subscription.cancel is result.wake
+    clock = iter([0, 31, 31])
+    monkeypatch.setattr("camera_console.events.time.monotonic", lambda: next(clock))
+    result._cycle()
+    assert [action for action, _, _ in primary.calls] == [
+        "clock", "GetCapabilities", "GetEventProperties", "CreatePullPointSubscription"]
+    assert [action for action, _, _ in subscription.calls] == ["Renew", "PullMessages", "Unsubscribe"]
+    assert all(path == "/event-1024_1024" for _, path, _ in subscription.calls)
+    assert result.status()["items"][0]["state"] == "active"
+    result.stop()
+
+
+
 def test_pull_failure_still_unsubscribes_and_does_not_fake_a_motion_event(settings, account, monkeypatch):
     result, client = service(settings, account, monkeypatch)
     client.fail_pull = True
@@ -135,14 +180,25 @@ def test_rejected_lease_still_releases_an_already_created_subscription(settings,
 
 
 
+@pytest.mark.parametrize("address", ["/event-1024_1024", "http://camera-lan.invalid:2020/event-0_65535"])
+def test_tapo_root_path_is_accepted_only_as_subscription(address):
+    with pytest.raises(ValueError):
+        event_path(address)
+    assert event_path(address, subscription=True) == address[address.index("/event-"):]
+
+
+@pytest.mark.parametrize("subscription", [False, True])
 @pytest.mark.parametrize("address", [
     "http://user:pass@camera.invalid/onvif/subscription", "/admin", "/onvif/../admin", "/onvif/%2e%2e/admin",
     "/onvif/sub?url=http%3A%2F%2Fevil.invalid", "/onvif/sub?Idx=a&Idx=b", "/onvif/sub?Idx=",
     "/onvif/sub#fragment", "/onvif/sub\n?Idx=a", "file:///onvif/sub", "//evil.invalid/onvif/sub", None,
+    "/event-1_2/../admin", "/event-1_2/admin", "/event-1_2%2fadmin", "/event-1_2/", "/event-1_x",
+    "/event-12345678901_1", "/admin", "http://user:pass@camera.invalid/event-1_2", "//evil.invalid/event-1_2",
+    "/event-1_2?url=http%3A%2F%2Fevil.invalid", "/event-1_2?Idx=a&Idx=b", "/event-1_2#fragment",
 ])
-def test_unsafe_subscription_references_are_rejected(address):
+def test_unsafe_subscription_references_are_rejected(address, subscription):
     with pytest.raises((ValueError, TypeError)):
-        event_path(address)
+        event_path(address, subscription=subscription)
 
 
 @pytest.mark.parametrize("value,state", [("true", "active"), ("1", "active"), ("false", "inactive"), ("0", "inactive"), ("surprise", "unknown")])
@@ -176,8 +232,9 @@ def test_background_lifecycle_is_single_consumer_and_stops_cleanly(settings, acc
     result.stop()
 
 
-def test_failed_subscription_uses_bounded_backoff_without_inventing_events(settings, account, monkeypatch):
+def test_failed_subscription_uses_bounded_backoff_without_inventing_events(settings, account, monkeypatch, caplog):
     result = Events(settings, account, FakeClient())
+    result.phase = "subscription_address"
     waits = []
     class Wake:
         def is_set(self):
@@ -192,6 +249,8 @@ def test_failed_subscription_uses_bounded_backoff_without_inventing_events(setti
     result._run()
     assert waits == [1, 2, 4]
     assert result.status()["subscription"] == "unavailable" and result.status()["items"] == []
+    assert "cycle failed during subscription_address" in caplog.text
+    assert "secret upstream XML" not in caplog.text
 
 
 def test_duplicate_camera_notifications_are_coalesced_when_timestamp_is_known(settings, account, monkeypatch):
@@ -218,7 +277,33 @@ def test_lease_is_bounded_and_uses_device_relative_times_not_host_clock():
         lease_seconds(xml(lease().replace("00:01:00", "00:00:00")))
 
 
-def test_wire_headers_rewrite_fixed_origin_and_preserve_safe_reference_parameters(account, monkeypatch):
+@pytest.mark.parametrize("origin", [
+    "http://other.invalid:1024", "https://router.invalid:1024", "http://user:pass@router.invalid:1024",
+    "http://router.invalid:1024/admin", "http://router.invalid:1024?url=other", "http://router.invalid:1024#fragment",
+    "http://router.invalid:0", "http://router.invalid:65536",
+])
+def test_subscription_origin_cannot_change_camera_host_scheme_or_add_credentials(account, origin):
+    with pytest.raises(ValueError):
+        EventClient(account, origin=origin)
+
+
+def test_explicit_subscription_origin_is_fixed_not_the_discovered_authority(account, monkeypatch):
+    client = EventClient(account, origin="http://router.invalid:1024")
+    envelopes = []
+    def exchange(path, body, headers, deadline, guard=None):
+        envelopes.append((path, ET.fromstring(body)))
+        return 200, "", f'<s:Envelope xmlns:s="{SOAP}"><s:Body><tev:PullMessagesResponse xmlns:tev="{TEV}"/></s:Body></s:Envelope>'.encode()
+    monkeypatch.setattr(client, "_exchange", exchange)
+    path = event_path("http://untrusted.invalid:9999/event-1024_1024", subscription=True)
+    client.request(path, TEV, "PullMessages")
+    assert client._host == "router.invalid" and client._port == 1024
+    assert envelopes[0][1].findtext(f"{{{SOAP}}}Header/{{{WSA}}}To") == "http://router.invalid:1024/event-1024_1024"
+    assert client._timeout == 4.0
+
+
+
+@pytest.mark.parametrize("path", ["/onvif/sub?Idx=abc-123", "/event-1024_1024"])
+def test_wire_headers_rewrite_fixed_origin_and_preserve_safe_reference_parameters(account, monkeypatch, path):
     client = EventClient(account)
     envelopes = []
     def exchange(path, body, headers, deadline, guard=None):
@@ -227,10 +312,12 @@ def test_wire_headers_rewrite_fixed_origin_and_preserve_safe_reference_parameter
     monkeypatch.setattr(client, "_exchange", exchange)
     parameter = ET.Element(f"{{{TT}}}SubscriptionID")
     parameter.text = "abc-123"
-    path = event_path("http://unreachable-original.invalid/onvif/sub?Idx=abc-123")
+    path = event_path("http://unreachable-original.invalid" + path, subscription=True)
     client.request(path, TEV, "PullMessages", parameters=[parameter])
     header = envelopes[0][1].find(f"{{{SOAP}}}Header")
-    assert header.findtext(f"{{{WSA}}}To") == "http://router.invalid:2020/onvif/sub?Idx=abc-123"
+    assert header.findtext(f"{{{WSA}}}To") == "http://router.invalid:2020" + path
+    assert client._host == "router.invalid" and client._port == 2020
+    assert envelopes[0][0] == path
     assert header.findtext(f"{{{WSA}}}Action") == ACTIONS["PullMessages"]
     assert header.find(f"{{{TT}}}SubscriptionID").get(f"{{{WSA}}}IsReferenceParameter") == "true"
     assert client._timeout == 4.0

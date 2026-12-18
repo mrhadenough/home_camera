@@ -53,6 +53,40 @@ def fake_events(app):
     return consumer
 
 
+@pytest.mark.parametrize("override, expected", [(None, 1.0), ("0.3", 0.3)])
+def test_environment_velocity_defaults_to_full_speed_and_allows_override(settings, tmp_path, monkeypatch, override, expected):
+    secret = tmp_path / "console-hash"
+    secret.write_text(settings.password_hash)
+    for key, value in {"APP_PASSWORD_HASH_FILE": str(secret), "CAMERA_MODE": "demo", "APP_ORIGIN": ORIGIN,
+                       "ESP32_ROUTER_URL": "", "CAMERA_IPV4": "", "RECORDING_DIRECTORY": ""}.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.delenv("PTZ_VELOCITY", raising=False)
+    if override is not None:
+        monkeypatch.setenv("PTZ_VELOCITY", override)
+    assert Settings.from_env().ptz_velocity == expected
+
+
+
+@pytest.mark.parametrize("origin", [
+    "http://user:pass@router.invalid:1024", "http://router.invalid:1024/admin", "http://router.invalid:1024/",
+    "http://router.invalid:1024?url=other", "http://router.invalid:1024#fragment", "ftp://router.invalid:1024",
+    "http://router.invalid:0", "http://router.invalid:65536", None, True,
+])
+def test_invalid_subscription_origin_fails_closed(settings, origin):
+    with pytest.raises(ValueError):
+        replace(settings, onvif_events_origin=origin)
+
+
+def test_explicit_subscription_origin_can_be_loaded_from_environment(settings, tmp_path, monkeypatch):
+    secret = tmp_path / "console-hash"
+    secret.write_text(settings.password_hash)
+    for key, value in {"APP_PASSWORD_HASH_FILE": str(secret), "CAMERA_MODE": "demo", "APP_ORIGIN": ORIGIN,
+                       "ESP32_ROUTER_URL": "", "CAMERA_IPV4": "", "RECORDING_DIRECTORY": "",
+                       "ONVIF_EVENTS_ORIGIN": "http://router.invalid:1024"}.items():
+        monkeypatch.setenv(key, value)
+    assert Settings.from_env().onvif_events_origin == "http://router.invalid:1024"
+
+
 def test_runtime_toggles_restart_consumer_and_persist_over_legacy_env(settings):
     app = create_app(settings)
     consumer = fake_events(app)
@@ -61,6 +95,8 @@ def test_runtime_toggles_restart_consumer_and_persist_over_legacy_env(settings):
         initial = client.get("/api/settings").json()
         assert initial["availability"] == {"events": True, "recording": True, "ptz": True}
         values = initial["values"]
+        assert values["ptz_velocity"] == 1.0
+        assert app.state.media_relay.camera.onvif._velocity == 1.0
         assert not values["onvif_events_enabled"] and consumer.thread is None
         values.update(onvif_events_enabled=True, motion_recording_enabled=True, ptz_velocity=0.6)
         assert save(client, values, h).status_code == 200
@@ -93,6 +129,7 @@ def test_runtime_toggles_restart_consumer_and_persist_over_legacy_env(settings):
     {"ptz_velocity": True}, {"ptz_velocity": 1.1}, {"recording_max_seconds": 0},
     {"recording_retention_days": 0}, {"recording_storage_max_bytes": 1024},
     {"recording_min_free_bytes": -1}, {"disable_auth": True}, {"recording_directory": "/tmp"},
+    {"onvif_events_origin": "http://router.invalid:1024"},
 ])
 def test_invalid_or_deployment_settings_rejected_without_side_effects(settings, change):
     app = create_app(settings)

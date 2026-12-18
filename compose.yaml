@@ -27,7 +27,9 @@ services:
       # Operator feature switches and recording policy are persisted by Settings UI.
       RECORDING_DIRECTORY: ${RECORDING_DIRECTORY:-/data/recordings}
       # Legacy values seed the first UI preferences only; saved UI values win.
-      PTZ_VELOCITY: ${PTZ_VELOCITY:-0.3}
+      PTZ_VELOCITY: ${PTZ_VELOCITY:-1.0}
+      # Explicit mapped origin for PullPoint endpoints on a separate camera port.
+      ONVIF_EVENTS_ORIGIN: ${ONVIF_EVENTS_ORIGIN:-}
       ONVIF_EVENTS_ENABLED: ${ONVIF_EVENTS_ENABLED:-0}
       MOTION_RECORDING_ENABLED: ${MOTION_RECORDING_ENABLED:-0}
       RECORDING_MAX_SECONDS: ${RECORDING_MAX_SECONDS:-300}

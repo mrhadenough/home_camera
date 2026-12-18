@@ -7,6 +7,7 @@ Discovered authorities are always rewritten onto the configured camera origin.
 from copy import deepcopy
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+import logging
 import os
 import re
 import sqlite3
@@ -29,19 +30,27 @@ ACTIONS = {
     "Renew": "http://docs.oasis-open.org/wsn/bw-2/SubscriptionManager/RenewRequest",
     "Unsubscribe": "http://docs.oasis-open.org/wsn/bw-2/SubscriptionManager/UnsubscribeRequest",
 }
+logger = logging.getLogger(__name__)
 MESSAGES = {"not_configured": "Native events are disabled or ONVIF is not configured.",
             "connecting": "Connecting to native ONVIF events.",
             "subscribed": "PullPoint subscription established; real motion delivery is not independently verified.",
             "unavailable": "Native events unavailable. Check ONVIF mapping, account and firmware support."}
 
 
-def event_path(address):
+def event_path(address, *, subscription=False):
     if not isinstance(address, str) or not address or len(address) > 2048 or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in address):
         raise ValueError("Invalid subscription address")
     parsed = urlsplit(address)
     if parsed.fragment:
         raise ValueError("Invalid subscription address")
-    path = _path(urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", "")))
+    path = parsed.path
+    if subscription and re.fullmatch(r"/event-[0-9]{1,10}_[0-9]{1,10}", path):
+        # Tapo returns a root-level PullPoint endpoint, not an /onvif/ path.
+        # Validate its authority by the same rules; EventClient still rewrites
+        # every request onto the configured origin. Never allow arbitrary paths.
+        _path(urlunsplit((parsed.scheme, parsed.netloc, "/onvif/events_service", "", "")))
+    else:
+        path = _path(urlunsplit((parsed.scheme, parsed.netloc, path, "", "")))
     # Subscription IDs are allowed; arbitrary nested URLs and control characters
     # are not. Re-encode validated tokens, never copy a raw query into requests.
     pairs = parse_qsl(parsed.query, keep_blank_values=True, strict_parsing=True, max_num_fields=8)
@@ -72,12 +81,20 @@ def lease_seconds(response, clock_offset=0.0):
 
 
 class EventClient(OnvifClient):
-    def __init__(self, account):
-        super().__init__(account.onvif_url, account.username, account.password)
+    def __init__(self, account, *, origin=""):
+        base_url = account.onvif_url
+        if origin:
+            device, destination = urlsplit(base_url), urlsplit(origin)
+            if (destination.scheme != device.scheme or destination.hostname != device.hostname
+                    or destination.username is not None or destination.password is not None
+                    or destination.path or destination.query or destination.fragment):
+                raise ValueError("Event subscription origin must use the configured camera host and scheme")
+            base_url = origin + device.path
+        super().__init__(base_url, account.username, account.password)
         # Independent event client only: a PT1S long poll has a bounded 4s budget.
         # This never extends the motor client's transport or fallback bounds.
         self._timeout = 4.0
-        parsed = urlsplit(account.onvif_url)
+        parsed = urlsplit(base_url)
         self.origin = urlunsplit((parsed.scheme, parsed.netloc, "", "", ""))
         self.to = self.origin + self._device_path
         self.parameters = []
@@ -163,6 +180,9 @@ class Events:
         self.path = settings.database.with_name(settings.database.stem + ".events.sqlite3")
         self.account = account
         self.client = client or (EventClient(account) if self.enabled else None)
+        self.subscription_origin = getattr(settings, "onvif_events_origin", "")
+        self.subscription_client = None
+        self.phase = "startup"
         self.secrets = (account.username, account.password) if account else ()
         self.lock = threading.RLock()
         self.wake = threading.Event()
@@ -214,6 +234,10 @@ class Events:
             if self.client is None:
                 self.client = EventClient(self.account)
             self.client.cancel = self.wake
+            if self.subscription_client is None:
+                self.subscription_client = (EventClient(self.account, origin=self.subscription_origin)
+                                            if self.subscription_origin else self.client)
+            self.subscription_client.cancel = self.wake
             self.path.parent.mkdir(parents=True, exist_ok=True)
             fd = os.open(self.path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
             try:
@@ -283,24 +307,32 @@ class Events:
 
     def _cycle(self):
         client = self.client
+        self.phase = "clock"
         client.clock()
+        subscription_client = self.subscription_client or client
+        subscription_client._clock_offset = getattr(client, "_clock_offset", 0.0)
         def category(operation):
             _child(operation, TDS, "Category", "Events")
+        self.phase = "capabilities"
         caps = client.request(client._device_path, TDS, "GetCapabilities", category)
         address = caps.findtext(f"{{{TDS}}}Capabilities/{{{TT}}}Events/{{{TT}}}XAddr")
         endpoint = event_path(address)
+        self.phase = "event_properties"
         client.request(endpoint, TEV, "GetEventProperties")
         def initial(operation):
             _child(operation, TEV, "InitialTerminationTime", "PT60S")
+        self.phase = "subscribe"
         created = client.request(endpoint, TEV, "CreatePullPointSubscription", initial)
         reference = created.find(f"{{{TEV}}}SubscriptionReference")
-        subscription = event_path(reference.findtext(f"{{{WSA}}}Address"))
+        self.phase = "subscription_address"
+        subscription = event_path(reference.findtext(f"{{{WSA}}}Address"), subscription=True)
         parameters = list(reference.find(f"{{{WSA}}}ReferenceParameters")) if reference.find(f"{{{WSA}}}ReferenceParameters") is not None else []
         if len(parameters) > 16 or any(len(ET.tostring(item)) > 1024 or item.tag.startswith(tuple("{" + ns + "}" for ns in (SOAP, WSSE, WSU, WSA))) for item in parameters):
             raise ValueError("Invalid event reference parameters")
         # Once the destination/parameters are safe, every later failure must
         # release this subscription, including a rejected/malformed lease.
         try:
+            self.phase = "lease"
             duration = lease_seconds(created)
             renew_at = time.monotonic() + duration / 2
             self.state = "subscribed"
@@ -308,17 +340,20 @@ class Events:
                 if time.monotonic() >= renew_at:
                     def renew(operation):
                         _child(operation, WSNT, "TerminationTime", "PT60S")
-                    renewed = client.request(subscription, WSNT, "Renew", renew, parameters)
+                    self.phase = "renew"
+                    renewed = subscription_client.request(subscription, WSNT, "Renew", renew, parameters)
                     renew_at = time.monotonic() + lease_seconds(renewed, getattr(client, "_clock_offset", 0.0)) / 2
                 def pull(operation):
                     _child(operation, TEV, "Timeout", "PT1S")
                     _child(operation, TEV, "MessageLimit", "32")
-                result = client.request(subscription, TEV, "PullMessages", pull, parameters)
+                self.phase = "pull"
+                result = subscription_client.request(subscription, TEV, "PullMessages", pull, parameters)
+                self.phase = "store"
                 self._save(normalize(result, self.secrets))
                 self.wake.wait(0.1)  # Prevent a busy loop on immediate empty replies.
         finally:
             try:
-                client.request(subscription, WSNT, "Unsubscribe", parameters=parameters, timeout=1.5)
+                subscription_client.request(subscription, WSNT, "Unsubscribe", parameters=parameters, timeout=1.5)
             except Exception:
                 pass
 
@@ -332,6 +367,7 @@ class Events:
             except Exception:
                 # No camera XML, addresses, identifiers or raw exceptions in logs/API.
                 self.state = "unavailable"
+                logger.warning("ONVIF events cycle failed during %s.", self.phase)
             if self.wake.wait(backoff):
                 break
             backoff = min(backoff * 2, 30)
