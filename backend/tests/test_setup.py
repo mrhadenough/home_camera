@@ -48,6 +48,7 @@ def test_setup_creates_private_hash_not_plaintext(setup_module, monkeypatch, cap
     assert env.read_text() == previous_env
     assert router_secret.read_text() == "existing-router-password"
     assert stat.S_IMODE((root / ".local/data").stat().st_mode) == 0o700
+    assert stat.S_IMODE((root / ".local/data/gateway").stat().st_mode) == 0o700
     monkeypatch.setattr(sys, "argv", ["setup.py", "--reset-password"])
     setup_module.main()
     assert secret.read_text() != previous

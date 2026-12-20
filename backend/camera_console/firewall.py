@@ -14,7 +14,7 @@ log = logging.getLogger(__name__)
 
 
 class CameraFirewall:
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, *, password: str | None = None):
         self.configured = bool(settings.router_url and settings.camera_ipv4)
         self.guard = threading.Lock()
         self.stop_event = threading.Event()
@@ -22,9 +22,9 @@ class CameraFirewall:
         self.restore_failed = False
         if not self.configured:
             return
-        password = None
-        if settings.router_password_file:
-            password = settings.router_password_file.read_text().rstrip("\r\n") or None
+        if password is None and settings.router_password_file:
+            password = settings.router_password_file.read_text().rstrip("\r\n")
+        password = password or None
         router = Router(settings.router_url, password=password, timeout=2)
         key = hashlib.sha256((router.base + "|" + settings.camera_ipv4).encode()).hexdigest()[:16]
         directory = settings.database.parent / "firewall"
@@ -92,7 +92,7 @@ class CameraFirewall:
 
     def status(self):
         if not self.configured:
-            return self.unknown("Set ESP32_ROUTER_URL and CAMERA_IPV4 on the server to enable this feature.", False)
+            return self.unknown("Configure the NAT router and camera IPv4 in Settings to enable this feature.", False)
         try:
             with self.locked():
                 return self.status_locked()

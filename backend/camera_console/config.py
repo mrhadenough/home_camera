@@ -1,4 +1,4 @@
-"""Fail-closed configuration; credentials are read from files, never API input."""
+"""Fail-closed boot defaults; write-only device preferences live in connections.py."""
 
 from dataclasses import dataclass
 import ipaddress

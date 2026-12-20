@@ -29,7 +29,7 @@ See [setup and development](docs/setup.md) for tests, password reset and deploym
 
 For trusted loopback/Tailscale-only access, the optional `APP_DISABLE_AUTH=1` flag skips console login while retaining session/Origin/CSRF checks. It does not disable camera authentication. Anyone reaching the console can view/control it; see [passwordless setup and access restrictions](docs/setup.md#optional-passwordless-console-on-loopback--tailscale).
 
-For temporary or persistent camera Internet access, see [ESP32 firewall control](docs/camera-firewall.md). It is disabled until the router and camera addresses are configured.
+Configure the router origin, camera AP-side IPv4, and NAT router password in **Settings → Camera & router connections**. The same form manages the local Camera Account login/password and camera endpoints. Router changes apply immediately; camera changes require coordinated API/media recreation. See [Settings and environment configuration](docs/settings.md) and [ESP32 firewall control](docs/camera-firewall.md).
 
 
 ## Connect the camera
@@ -39,7 +39,7 @@ make camera-discover             # automatically find the mapped camera; read-on
 make camera-connect              # enter the Camera Account privately once, then start
 ```
 
-Endpoints are discovered from the configured ESP32's connected-device and port-forwarding tables; no manual RTSP/ONVIF URL entry is needed. Discovery cannot retrieve the camera password: the local Camera Account is still needed once, then reused privately. ONVIF/PTZ needs a separate TCP 2020 mapping; disabling firewall rules does not create one. See [live camera discovery and control safety](docs/live-camera.md). Do not send the Camera Account password in chat.
+Initial CLI setup discovers endpoints from the configured ESP32's connected-device and forwarding tables. Alternatively, enter the endpoints and existing local Camera Account in Settings. After the first UI connection save, use Settings for subsequent credential changes; `make camera-discover` remains available for read-only diagnostics and uses the saved router password. Discovery cannot retrieve the camera password. ONVIF/PTZ needs a separate TCP 2020 mapping; disabling firewall rules does not create one. See [live camera setup and control safety](docs/live-camera.md). Do not send passwords in chat.
 
 For storage limits, native event history and opt-in motion clips, see [recording/events setup and acceptance](docs/recordings-events.md). For the PTZ failure and native motor research, see [movement investigation](docs/ptz-research.md). Do not flash replacement firmware or run calibration to test motor sound automatically.
 

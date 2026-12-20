@@ -279,3 +279,30 @@ def test_credential_origin_never_aliases_explicit_port_zero_to_default(configure
     assert configure.endpoint_origin("rtsp://camera.local:0") is None
     assert configure.endpoint_origin("http://router.local") == configure.endpoint_origin("http://router.local:80")
     assert configure.endpoint_origin("rtsp://camera.local") == configure.endpoint_origin("rtsp://camera.local:554")
+
+
+@pytest.mark.parametrize("override", ["none", "cli", "environment"])
+def test_discovery_uses_ui_router_password_only_for_saved_origin(configure, monkeypatch, override):
+    calls = fake_discovery(configure, monkeypatch)
+    write_private(configure.ROOT / ".local/data/console.connections.json", json.dumps({
+        "version": 1, "revision": 1, "generation": "",
+        "values": {"router_url": "http://saved.local", "camera_ipv4": "192.168.4.3", "router_password": "ui-router-password"},
+    }))
+    monkeypatch.setattr(sys, "argv", ["configure_camera.py", "--discover-only"])
+    if override == "cli":
+        monkeypatch.setattr(sys, "argv", ["configure_camera.py", "--discover-only", "--router-url", "http://other.local"])
+    elif override == "environment":
+        monkeypatch.setenv("ESP32_ROUTER_URL", "http://other.local")
+    configure.main()
+    expected = ("http://saved.local", "192.168.4.3", "ui-router-password") if override == "none" else ("http://other.local", "192.168.4.3", None)
+    assert calls == [expected]
+
+
+def test_legacy_provisioning_refuses_to_silently_overwrite_ui_connections(configure, monkeypatch):
+    write_private(configure.ROOT / ".local/data/console.connections.json", "{}")
+    before = (configure.ROOT / ".env").read_text()
+    monkeypatch.setattr(configure, "getpass", lambda *a: pytest.fail("must use Settings"))
+    with pytest.raises(SystemExit):
+        configure.main()
+    assert (configure.ROOT / ".env").read_text() == before
+    assert not list(configure.ROOT.glob(".local/secrets/cameras/*"))

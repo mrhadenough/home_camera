@@ -35,6 +35,18 @@ export type FeatureValues = {
   recording_min_free_bytes: number; recording_retention_days: number
 }
 export type FeatureSettings = { values: FeatureValues; revision: number; availability: { recording: boolean; events: boolean; ptz: boolean } }
+// Public saved configuration only. Secrets are write-only and never part of a response.
+export type ConnectionValues = {
+  router_url: string; camera_ipv4: string; camera_mode: 'demo' | 'live'
+  rtsp_url: string; onvif_url: string; camera_username: string
+  transcode_audio: boolean; onvif_events_origin: string
+}
+export type ConnectionSettings = {
+  values: ConnectionValues; router_password_set: boolean; camera_password_set: boolean
+  revision: number; restart_required: boolean
+}
+// Flat PUT body: null preserves a secret; an explicit empty string clears it.
+export type ConnectionUpdate = ConnectionValues & { router_password: string | null; camera_password: string | null }
 export type Health = { status: 'ok'; mode: 'demo' | 'live' }
 export type PtzAction = 'left' | 'right' | 'up' | 'down' | 'stop'
 export type PtzRequest = { action: PtzAction; duration_ms?: number }
@@ -110,6 +122,21 @@ const featureSettingsCheck: Check<FeatureSettings> = (v): v is FeatureSettings =
 const healthCheck: Check<Health> = (v): v is Health => object(v) && v.status === 'ok' && (v.mode === 'demo' || v.mode === 'live')
 
 const exactKeys = (v: Record<string, unknown>, keys: string[]) => Object.keys(v).length === keys.length && keys.every(key => Object.hasOwn(v, key))
+const connectionValueKeys = ['router_url', 'camera_ipv4', 'camera_mode', 'rtsp_url', 'onvif_url', 'camera_username', 'transcode_audio', 'onvif_events_origin']
+const connectionFieldsCheck = (v: Record<string, unknown>) =>
+  ['router_url', 'camera_ipv4', 'rtsp_url', 'onvif_url', 'camera_username', 'onvif_events_origin'].every(key => typeof v[key] === 'string') &&
+  (v.camera_mode === 'demo' || v.camera_mode === 'live') && typeof v.transcode_audio === 'boolean'
+const connectionSettingsCheck: Check<ConnectionSettings> = (v): v is ConnectionSettings =>
+  object(v) && exactKeys(v, ['values', 'router_password_set', 'camera_password_set', 'revision', 'restart_required']) &&
+  object(v.values) && exactKeys(v.values, connectionValueKeys) && connectionFieldsCheck(v.values) &&
+  typeof v.router_password_set === 'boolean' && typeof v.camera_password_set === 'boolean' &&
+  bytes(v.revision) && typeof v.restart_required === 'boolean'
+function checkConnectionUpdate(v: unknown): asserts v is ConnectionUpdate {
+  if (!object(v) || !exactKeys(v, [...connectionValueKeys, 'router_password', 'camera_password']) || !connectionFieldsCheck(v) ||
+    !nullableString(v.router_password) || !nullableString(v.camera_password) || (v.camera_mode === 'live' && v.camera_password === '')) {
+    throw new ApiError('Invalid connection settings. An empty camera password is only allowed in demo mode.')
+  }
+}
 const cameraInternetCheck: Check<CameraInternetStatus> = (v): v is CameraInternetStatus =>
   object(v) && exactKeys(v, ['configured', 'access', 'mode', 'restore_at', 'message']) &&
   typeof v.configured === 'boolean' && ['blocked', 'allowed', 'unknown'].includes(v.access as string) &&
@@ -162,6 +189,15 @@ export const api = {
   // Browsers attach Origin on same-origin POSTs; it must not be spoofed in JS.
   login: (username: string, password: string) => json('login', sessionCheck, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password }) }),
   logout: async (csrfToken: string) => { await request('logout', { method: 'POST', headers: { 'X-CSRF-Token': csrfToken } }) },
+  connections: (signal?: AbortSignal) => json('settings/connections', connectionSettingsCheck, { signal }),
+  setConnections: (values: ConnectionUpdate, csrfToken: string, revision: number, signal?: AbortSignal) => {
+    checkConnectionUpdate(values)
+    if (typeof csrfToken !== 'string' || !csrfToken.trim()) throw new ApiError('A session CSRF token is required.')
+    if (!bytes(revision)) throw new ApiError('A valid connection settings revision is required.')
+    return json('settings/connections', connectionSettingsCheck, {
+      method: 'PUT', signal, headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'If-Match': String(revision) }, body: JSON.stringify(values),
+    })
+  },
   settings: (signal?: AbortSignal) => json('settings', featureSettingsCheck, { signal }),
   setSettings: (values: FeatureValues, csrfToken: string, revision: number, signal?: AbortSignal) => {
     if (!featureValuesCheck(values)) throw new ApiError('Invalid feature settings.')

@@ -14,8 +14,8 @@ class CameraUnavailable(Exception):
 
 
 class LiveCamera:
-    def __init__(self, settings: Settings):
-        self.account = CameraAccount.load(settings.camera_account_file)
+    def __init__(self, settings: Settings, *, account: CameraAccount | None = None):
+        self.account = account if account is not None else CameraAccount.load(settings.camera_account_file)
         self.onvif = None
         if self.account.onvif_url:
             from .onvif import OnvifClient

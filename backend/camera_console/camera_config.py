@@ -59,16 +59,16 @@ class CameraAccount:
         return urlunsplit((parsed.scheme, authority, parsed.path, "", "backchannel=0"))
 
 
-def gateway_config(account: CameraAccount | None = None):
+def gateway_config(account: CameraAccount | None = None, *, stream_name="camera"):
     sources = [] if account is None else [account.source()]
     if account is not None and account.transcode_audio:
         # Read from the shared internal restream, never put camera credentials in FFmpeg argv.
-        sources.append("ffmpeg:camera#audio=aac")
+        sources.append(f"ffmpeg:{stream_name}#audio=aac")
     return json.dumps({
         "api": {"listen": ":1984"},
         "rtsp": {"listen": ":8554"},
         "webrtc": {"listen": ""},
-        "streams": {"camera": sources} if sources else {},
+        "streams": {stream_name: sources} if sources or stream_name != "camera" else {},
         # Upstream errors can contain credential-bearing RTSP URLs; do not emit them.
         "log": {"level": "disabled"},
     }, ensure_ascii=True, indent=2) + "\n"

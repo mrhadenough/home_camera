@@ -11,6 +11,7 @@ services:
     build: ./backend
     user: "${APP_UID:-1000}:${APP_GID:-1000}"
     environment:
+      # Legacy device defaults only: saved Settings connections take precedence.
       CAMERA_MODE: ${CAMERA_MODE:-demo}
       CAMERA_ACCOUNT_FILE: /run/secrets/camera_account
       MEDIA_GATEWAY_URL: http://media:1984
@@ -92,11 +93,16 @@ services:
     image: alexxit/go2rtc:1.10.0@sha256:1908d097d1747e52abc5d17b337869d8bc7c3929938b7d26606550b23287752f
     user: "${APP_UID:-1000}:${APP_GID:-1000}"
     entrypoint: ["/usr/local/bin/go2rtc"]
-    command: ["-config", "/run/secrets/go2rtc_config"]
+    # API writes this private configuration before becoming healthy. Recreate
+    # API + media together after saving camera connection settings in the UI.
+    command: ["-config", "/config/go2rtc.yaml"]
+    depends_on:
+      api:
+        condition: service_healthy
     environment:
       CAMERA_CONFIG_REVISION: ${CAMERA_CONFIG_REVISION:-0}
-    secrets:
-      - go2rtc_config
+    volumes:
+      - ./.local/data/gateway:/config:ro
     read_only: true
     tmpfs:
       - /tmp:size=16m,mode=1777
@@ -113,8 +119,6 @@ secrets:
     file: ./.local/secrets/router_password
   camera_account:
     file: ./.local/secrets/cameras/${CAMERA_CONFIG_REVISION:-0}/camera_account.json
-  go2rtc_config:
-    file: ./.local/secrets/cameras/${CAMERA_CONFIG_REVISION:-0}/go2rtc.yaml
 
 networks:
   control:

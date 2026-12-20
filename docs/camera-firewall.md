@@ -2,39 +2,16 @@
 
 The optional **Settings → Camera Internet firewall** card controls the camera's IPv4 firewall block on an ESP32 NAT Router (v2.5.0 page format). It is independent of [live video and ONVIF controls](live-camera.md); local RTSP/PTZ does not require opening camera Internet access. [Server recording and native event history](recordings-events.md) are controlled separately in Settings; events and automatic motion clips start off and never move the camera.
 
-## Configure on the server
+## Configure in Settings
 
-Reserve the ESP32's uplink IPv4 address and the camera's AP-side IPv4 address. Add both to `.env`, replacing the placeholders:
-
-```dotenv
-ESP32_ROUTER_URL=http://ESP_UPLINK_IP
-CAMERA_IPV4=CAMERA_IP
-```
-
+Open **Settings → Camera & router connections**. Enter the ESP32 router origin (for example `http://ROUTER_RESERVED_IP`), camera AP-side IPv4, and router administrator password, then save. Router changes apply immediately without restarting. Empty password input preserves the saved secret; the explicit clear-password checkbox removes authentication only for routers that do not require it. See [Settings persistence and environment migration](settings.md).
 Use the router's reserved IP rather than relying on `.local` discovery inside Docker. `.local` normally uses mDNS, which a Linux container with only `hosts: files dns` may not resolve even when direct LAN connectivity works. A host-entry mapping is an alternative; changing public DNS servers does not provide mDNS discovery.
 
-Then run:
-
-```sh
-make up
-```
-
-Setup creates `.local/secrets/router_password` with mode `0600` if missing. It is empty by default, meaning the router does not require login. Existing contents are never overwritten. Compose mounts this file as an API-only secret at `/run/secrets/router_password`. If router authentication is enabled, set its password locally without putting it in `.env`, shell history or chat:
-
-```sh
-python3 - <<'PY'
-from getpass import getpass
-from pathlib import Path
-path = Path('.local/secrets/router_password')
-path.chmod(0o600)
-path.write_text(getpass('ESP32 router administrator password: ') + '\n')
-PY
-docker compose up -d --force-recreate api
-```
+Legacy `.env` values `ESP32_ROUTER_URL` and `CAMERA_IPV4`, together with the private `.local/secrets/router_password` file, seed initial connection settings. Once connections are saved in the UI, the private `.local/data/console.connections.json` takes precedence. Do not edit the seed file expecting it to replace a UI-saved password. Password replacement invalidates old router cookies while retaining temporary-access restoration plans.
 
 Router credentials are separate from both the console login and the Tapo Camera Account. The browser never receives them or the saved ACL snapshots. The router's own HTTP management connection is unencrypted; restrict administration to trusted hosts and networks.
 
-Both `.env` values must be set, or both left blank. Blank values disable the integration and make no router requests. For local backend development, set `ESP32_ROUTER_PASSWORD_FILE` to the absolute host path of the secret if needed.
+The router origin and camera IPv4 must both be set or both left blank. Before changing/disabling an existing router/camera identity, block the current camera and verify its policy. The API rejects identity changes while access is allowed or unknown; changing only the password remains possible to repair failed authentication. Saving configuration never opens Internet access.
 
 ## Choose temporary or persistent access
 
@@ -46,7 +23,7 @@ The card requires an explicit acknowledgement before enabling access because the
 - **Persistent / until manually disabled:** access remains enabled across API restarts until **Block Internet now** is used. This is not a guarantee about how the router preserves rules across its own reboots.
 - **Block Internet now:** restores the camera deny without removing other rules. It can also be attempted when status is unknown; inspect the router if verification fails.
 
-The API requires the console session, the exact configured Origin, and the session's CSRF token for changes. It accepts a bounded action/duration, never an arbitrary router URL, camera address, command or rule from the browser.
+The API requires the console session, the exact configured Origin, and the session's CSRF token for changes. Internet-access actions accept bounded actions/durations, never arbitrary rules or commands. The separate connection-settings endpoint accepts validated origins/addresses and write-only passwords with revision checks; a new credential destination requires explicit password re-entry.
 
 ## How rules are changed
 

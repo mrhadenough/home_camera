@@ -101,7 +101,8 @@ def test_stream_only_uses_fixed_source_and_reports_observed_codecs_without_secre
         assert status["connection"] == "online"
         assert next(c for c in status["capabilities"] if c["id"] == "audio")["state"] == "supported"
         assert "private-" not in json.dumps(status)
-    assert gateway.connections[0][0] == "ws://gateway.test:1984/api/ws?src=camera"
+    assert gateway.connections[0][0] == relay.upstream
+    assert relay.upstream.startswith("ws://gateway.test:1984/api/ws?src=camera_")
     assert gateway.connections[0][1]["proxy"] is None
     assert gateway.sent == [INIT]
     assert relay.camera.viewers == 0

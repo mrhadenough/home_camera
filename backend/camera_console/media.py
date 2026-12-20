@@ -44,14 +44,22 @@ async def close_socket(socket, code, error=None):
 class MediaRelay:
     def __init__(self, gateway_url, camera, sessions: Sessions, origin, connector=None):
         parsed = urlsplit(gateway_url)
-        self.upstream = urlunsplit(("wss" if parsed.scheme == "https" else "ws", parsed.netloc,
-                                   "/api/ws", "src=camera", ""))
+        self.gateway = parsed
+        self.set_source("camera")
         self.camera = camera
         self.sessions = sessions
         self.origin = origin
         self.connector = connector or connect
         self.slots = asyncio.BoundedSemaphore(4)
         self.session_interval = 1.0
+
+    def set_source(self, name):
+        # Only a server-generated generation alias, never a browser-selected source.
+        if re.fullmatch(r"camera(?:_[a-f0-9]{32})?", name) is None:
+            raise ValueError("Invalid internal stream name")
+        self.upstream = urlunsplit(("wss" if self.gateway.scheme == "https" else "ws", self.gateway.netloc,
+                                   "/api/ws", "src=" + name, ""))
+
 
     async def monitor_session(self, token):
         while True:

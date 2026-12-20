@@ -29,7 +29,7 @@ def main() -> None:
             parser.error(f"{key} in .env/environment must be {actual} for private local file access")
     secret_dir = ROOT / ".local" / "secrets"
     data_dir = ROOT / ".local" / "data"
-    for directory in [ROOT / ".local", secret_dir, data_dir]:
+    for directory in [ROOT / ".local", secret_dir, data_dir, data_dir / "gateway"]:
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         directory.chmod(0o700)
     target = secret_dir / "console_password_hash"

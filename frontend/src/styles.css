@@ -162,6 +162,16 @@ svg { flex-shrink: 0; }
 .modal-backdrop { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; background: #000b; padding: 20px; }
 .recording-dialog { width: min(100%, 460px); max-height: 90dvh; overflow-y: auto; }
 .recording-dialog p { margin-block: 16px; }
+.connection-settings { margin-bottom: 20px; }
+.connection-settings fieldset { border: 1px solid var(--line); border-radius: 6px; min-width: 0; margin: 18px 0; padding: 14px; }
+.connection-settings legend { padding-inline: 6px; font-size: 13px; font-weight: 500; }
+.connection-check { display: flex; align-items: center; gap: 8px; margin-block: 14px; font-size: 13px; }
+.connection-check input { flex-shrink: 0; }
+.connection-state > .fine { margin-block: 8px; }
+.connection-state .info-message { margin-block: 14px; }
+.connection-state .info-message p { margin-block: 8px; }
+.connection-state code { display: block; overflow-wrap: anywhere; user-select: all; }
+.connection-settings form > .primary { margin-top: 16px; }
 .feature-settings { margin-bottom: 20px; }
 .feature-settings fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .feature-toggle { padding-block: 14px; border-bottom: 1px solid var(--line); }

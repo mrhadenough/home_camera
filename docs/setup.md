@@ -8,7 +8,7 @@ Default services:
 
 - **web:** production React assets and narrowly allowlisted API proxy, loopback port 8080.
 - **api:** FastAPI, one operator, SQLite-backed opaque sessions, demo or opt-in live camera adapter, authenticated WebSocket relay and bounded ONVIF controls. No host port.
-- **media:** private go2rtc RTSP/MSE gateway with FFmpeg audio conversion. It starts with an empty private configuration in demo mode and has no host ports or generic browser management proxy. `make camera-setup` supplies an immutable private camera configuration revision.
+- **media:** private go2rtc RTSP/MSE gateway with FFmpeg audio conversion. It waits for the healthy API to generate a matching private gateway configuration, reads only that directory read-only, and has no host ports or generic browser management proxy.
 
 ## Linux Docker quick start
 
@@ -30,7 +30,7 @@ Setup creates:
 - `.env`: non-secret operator name, exact application origin, UID/GID and loopback web binding.
 - `.local/secrets/console_password_hash`: salted scrypt hash, mode `0600`, mounted read-only.
 - `.local/secrets/router_password`: optional router administrator password, initially empty, mode `0600`; only used by the configured ESP32 firewall integration.
-- `.local/data/`: mode `0700`, persistent SQLite session database. There is no recording storage implementation yet.
+- `.local/data/`: mode `0700`, persistent sessions/features, event history and recordings. Settings saves private device connections to `console.connections.json` (`0600`); API startup generates `gateway/go2rtc.yaml` (`0600` in a `0700` directory) for media.
 - `.local/secrets/cameras/0/`: inert default account/gateway secret files, mode `0600`; explicit camera setup adds immutable live revisions and selects one in `.env`.
 
 These paths are ignored by git and Docker build contexts. Keep them private and back up the data deliberately. The API runs as the UID/GID written by setup. Setup rejects mismatched `APP_UID`/`APP_GID` in an existing `.env` or environment; update these to your regular user's IDs (`id -u` / `id -g`). If file ownership differs, fix ownership rather than making secrets world-readable. Run setup before Compose so Docker does not create root-owned bind directories. Rootless Docker/user-namespace remapping may require additional ownership mapping and is not validated yet.
@@ -103,11 +103,11 @@ To disable the exception, set `APP_ALLOW_INSECURE_HTTP=0`, configure a working H
 
 ## Optional camera Internet toggle
 
-Configure `ESP32_ROUTER_URL` and `CAMERA_IPV4` in `.env`, then run `make up`. Settings offers temporary access with server-side restoration, persistent access until manually disabled, and immediate blocking. Defaults remain disabled. See [camera firewall setup and limitations](camera-firewall.md) before enabling it. Camera telemetry and queued uploads can resume as soon as access is allowed.
+Open **Settings → Camera & router connections** to enter the router origin, camera AP-side IPv4, and router password. These changes apply immediately. Settings also offers temporary access with server-side restoration, persistent access until manually disabled, and immediate blocking. Defaults remain disabled. See [camera firewall setup and limitations](camera-firewall.md) before enabling it. Camera telemetry and queued uploads can resume as soon as access is allowed.
 
 ## Optional live camera and controls
 
-Run `make camera-connect` locally to discover the ESP32 camera, enter its Camera Account privately once, and start the console. See [live camera setup](live-camera.md) for private credential rotation, TCP 2020 prerequisites, browser compatibility, bounded-control safety and optional synthetic integration tests. No camera movements occur during setup or discovery.
+Enter the existing local Camera Account login/password and RTSP/ONVIF endpoints in **Settings → Camera & router connections**, then recreate API and media together as indicated. `make camera-discover` remains a read-only way to find the ESP32 endpoints. Before the first UI connection save, `make camera-connect` can also provision a legacy secret revision. See [Settings/environment migration](settings.md) and [live camera setup](live-camera.md). No camera movements occur during setup or discovery.
 
 ## Local development
 

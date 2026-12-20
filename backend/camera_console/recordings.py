@@ -66,11 +66,13 @@ class FFmpegWorker:
     Fragmented MP4 remains inspectable after a crash; no raw diagnostics escape.
     """
 
-    def __init__(self, settings):
+    def __init__(self, settings, *, source="camera"):
+        if re.fullmatch(r"camera(?:_[a-f0-9]{32})?", source) is None:
+            raise ValueError("Invalid internal stream name")
         self.settings = settings
         gateway = urlsplit(settings.media_gateway_url)
         self.source = urlunsplit((gateway.scheme, gateway.netloc, "/api/stream.mp4",
-                                 "src=camera&video=h264&audio=aac", ""))
+                                 "src=" + source + "&video=h264&audio=aac", ""))
 
     def available(self):
         return bool(shutil.which(self.settings.ffmpeg_binary) and
@@ -175,10 +177,10 @@ def private_directory(path):
 
 
 class Recordings:
-    def __init__(self, settings, worker=None):
+    def __init__(self, settings, worker=None, *, source="camera"):
         self.settings = settings
         self.enabled = settings.recording_directory is not None
-        self.worker = worker or FFmpegWorker(settings)
+        self.worker = worker or FFmpegWorker(settings, source=source)
         self.lock = threading.RLock()
         self.directory_fd = None
         self.lock_fd = None

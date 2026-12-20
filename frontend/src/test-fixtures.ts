@@ -1,5 +1,5 @@
 import { capabilityIds } from './api'
-import type { Camera, CameraInternetStatus, Recording, RecordingStatus, Session } from './api'
+import type { Camera, CameraInternetStatus, ConnectionSettings, Recording, RecordingStatus, Session } from './api'
 
 export const session: Session = { authenticated: true, csrf_token: 'test-csrf-token' }
 export const camera: Camera = {
@@ -38,10 +38,16 @@ export const featureSettings = {
   availability: { recording: true, events: true, ptz: true },
 }
 
+export const connectionSettings: ConnectionSettings = {
+  values: { router_url: '', camera_ipv4: '', camera_mode: 'demo', rtsp_url: '', onvif_url: '', camera_username: '', transcode_audio: false, onvif_events_origin: '' },
+  router_password_set: false, camera_password_set: false, revision: 0, restart_required: false,
+}
+
 export const responses: Record<string, unknown> = {
   '/api/session': session,
   '/api/login': session,
   '/api/settings': featureSettings,
+  '/api/settings/connections': connectionSettings,
   '/api/camera': camera,
   '/api/camera-internet': { configured: false, access: 'unknown', mode: 'not_configured', restore_at: null, message: 'Firewall not configured.' },
   '/api/recording': disabledRecordingStatus,

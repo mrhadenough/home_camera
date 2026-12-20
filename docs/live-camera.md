@@ -2,6 +2,10 @@
 
 This slice implements an opt-in live camera path. Demo remains the default. Server recording and motion subscriptions are opt-in. Configure automatic tracking in the Tapo app.
 
+## Configure credentials in Settings
+
+Use **Settings → Camera & router connections** for the NAT router password, existing local Camera Account username/password, RTSP/ONVIF endpoints, demo/live mode, audio conversion and optional event origin. Router changes apply immediately; camera changes are saved pending coordinated API/media recreation. Passwords are never returned to the browser. This stores credentials used by the console; it does not change the account on the camera. See [Settings and environment configuration](settings.md).
+
 ## Discover and connect (no manual endpoint entry)
 
 Discovery and authorization are different: discovery finds the camera's network route; it cannot retrieve or bypass the camera password. The ESP32 already knows its connected devices and port forwards, so we read those tables instead of relying on multicast ONVIF discovery across NAT.
@@ -13,21 +17,21 @@ make camera-discover             # read-only check, no camera credentials or con
 make camera-connect              # discover, authorize privately once, then start the console
 ```
 
-The router address comes from the existing `ESP32_ROUTER_URL` in `.env` (environment overrides it). `CAMERA_IPV4`, when configured, selects the camera behind that router. Without a configured router, connection asks for one router address, not separate RTSP/ONVIF URLs. To inspect another router without saving anything:
+Read-only discovery uses the router/camera values saved in Settings, or legacy `ESP32_ROUTER_URL`/`CAMERA_IPV4` in `.env` before the first UI save (environment/CLI overrides are still explicit). Without a configured router, connection asks for one router address, not separate RTSP/ONVIF URLs. To inspect another router without saving anything:
 
 ```sh
 python3 scripts/configure_camera.py --discover-only --router-url http://ESP_UPLINK_IP
 ```
 
-Discovery reads the ESP32's `/mappings` page, resolves device names to camera IPs, and uses the actual STA TCP mapping to camera port 554. A mapping to port 2020 is used for ONVIF **only if it targets the same camera**. Custom external ports are respected. Multiple cameras require `--camera-ipv4 CAMERA_IP`; ambiguous mappings are not guessed. There is no subnet scan, credential probing, firewall change, automatic port forwarding or motor command. The existing private `.local/secrets/router_password` is used if router login is required, **only for the persisted `.env` router origin**; an override pointing elsewhere never inherits that password. That is separate from the Camera Account.
+Discovery reads the ESP32's `/mappings` page, resolves device names to camera IPs, and uses the actual STA TCP mapping to camera port 554. A mapping to port 2020 is used for ONVIF **only if it targets the same camera**. Custom external ports are respected. Multiple cameras require `--camera-ipv4 CAMERA_IP`; ambiguous mappings are not guessed. There is no subnet scan, credential probing, firewall change, automatic port forwarding or motor command. The UI-saved router password (or legacy `.local/secrets/router_password` seed) is used only for the saved router origin; an override pointing elsewhere never inherits that password. That is separate from the Camera Account.
 
 A bounded, unauthenticated RTSP **DESCRIBE** distinguishes a reachable service requesting authentication (`401`), an available description (`200`), and connectivity/protocol failures. Neither response proves decoded video playback. An ONVIF TCP connection check likewise does not verify its credentials or capabilities. Unreachable RTSP aborts before requesting credentials or changing configuration. `make camera-discover` needs no console setup and never prompts for Camera Account credentials.
 
-On the first connection only, enter the local **Camera Account** username/password privately at the prompts. Create that account in the Tapo app if needed. It is separate from the cloud login, console password and ESP32 administrator password. Do not send it in chat or put it in `.env`, a URL argument, or Git. Password input is hidden. Existing valid private credentials are reused only for the same RTSP/ONVIF destination origins; changing destinations requires fresh authorization. Use `python3 scripts/configure_camera.py --reset-credentials` to replace them. Saved credentials are not authenticated by setup; verify actual playback after startup.
+Before the first UI connection save, CLI setup can provision the local **Camera Account** privately. Create that account in the Tapo app if needed. It is separate from the cloud login, console password and ESP32 administrator password. Do not send it in chat or put it in `.env`, a URL argument, or Git. Password input is hidden. Existing valid private credentials are reused only for the same RTSP/ONVIF destination origins; changing destinations requires fresh authorization. Use `--reset-credentials` only for legacy CLI provisioning; after saving connections in Settings, use the UI instead (CLI writes are refused because saved UI values take precedence). Saved credentials are not authenticated by setup; verify actual playback after startup.
 
 `make camera-setup` remains available to discover and save configuration without starting containers; `make up` starts/recreates services separately. Ordinary `make up` preserves the camera-free demo default until a camera has been authorized.
 
-The account and gateway files are written mode `0600` into a new private `.local/secrets/cameras/REVISION/` directory, then that revision is atomically selected in `.env`. Both Compose secrets reference the same immutable revision, so interrupted/concurrent setup cannot mix account and gateway credentials. A non-secret random revision value causes container recreation after configuration changes. Console credentials, database and unrelated `.env` settings are preserved.
+Legacy CLI setup writes account and gateway files mode `0600` into a private `.local/secrets/cameras/REVISION/` generation and atomically selects the revision in `.env`. The API reads that account only before UI settings take over. At startup it generates the matched `.local/data/gateway/go2rtc.yaml`; media waits for API health and mounts only that dedicated directory read-only. Recreate **both API and media** after changing camera settings so their credentials remain paired. Console credentials, database and unrelated `.env` settings are preserved.
 
 The gateway file necessarily contains a credential-bearing RTSP URL; the account file necessarily contains the plaintext camera password for ONVIF authentication. These private, ignored files are not console password hashes. Older revisions retain credentials: keep the entire directory private and remove unused revisions deliberately only after container recreation/backups. Empty revision `0` is inert.
 

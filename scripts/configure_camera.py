@@ -3,6 +3,7 @@
 
 import argparse
 from getpass import getpass
+import json
 import os
 from pathlib import Path
 import re
@@ -72,6 +73,22 @@ def may_reuse_account(previous, rtsp_url, onvif_url):
 
 
 def discovered_endpoints(args, configured, parser):
+    saved = None
+    saved_file = ROOT / ".local/data/console.connections.json"
+    if saved_file.exists():
+        try:
+            # Keep host-side setup standard-library-only; the API validates the
+            # full document. Read only the fields needed for read-only discovery.
+            if saved_file.stat().st_size > 32768:
+                raise ValueError
+            document = json.loads(saved_file.read_text())
+            saved = document["values"]
+            if (document["version"] != 1 or not isinstance(saved, dict)
+                    or not all(isinstance(saved.get(key), str) for key in ("router_url", "camera_ipv4", "router_password"))):
+                raise ValueError
+        except (OSError, ValueError, TypeError, KeyError):
+            parser.error("Cannot read private Settings configuration")
+        configured = {**configured, "ESP32_ROUTER_URL": saved["router_url"], "CAMERA_IPV4": saved["camera_ipv4"]}
     router_url = args.router_url or os.environ.get("ESP32_ROUTER_URL", configured.get("ESP32_ROUTER_URL", ""))
     if not router_url:
         if args.discover_only:
@@ -83,7 +100,9 @@ def discovered_endpoints(args, configured, parser):
         # The persisted administrator password belongs only to the persisted router.
         # An environment/CLI override must not send it to another login endpoint.
         saved_origin = endpoint_origin(configured.get("ESP32_ROUTER_URL", ""))
-        if password_file.exists() and saved_origin is not None and endpoint_origin(router_url) == saved_origin:
+        if saved is not None:
+            router_password = (saved["router_password"] or None) if saved_origin is not None and endpoint_origin(router_url) == saved_origin else None
+        elif password_file.exists() and saved_origin is not None and endpoint_origin(router_url) == saved_origin:
             if password_file.stat().st_size > 8192:
                 raise ValueError
             router_password = password_file.read_text().rstrip("\r\n") or None
@@ -135,6 +154,8 @@ def main():
         discovered_endpoints(args, configured, parser)
         print("Discovery complete. No firewall changes, camera credentials, playback requests or motor commands were sent.")
         return
+    if (ROOT / ".local/data/console.connections.json").exists():
+        parser.error("Connections are managed by the Settings page. Change the local Camera Account there; CLI setup would be ignored.")
     if not env.exists():
         parser.error("Run make setup first")
     for key, actual in [("APP_UID", os.getuid()), ("APP_GID", os.getgid())]:

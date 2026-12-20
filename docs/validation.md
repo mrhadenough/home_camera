@@ -4,6 +4,13 @@
 
 The operator confirms live video, microphone audio, manual video/audio recording, and working pan/tilt; 100% movement speed eliminated the noise on this camera and is now the default. Events and automatic motion clips remain default-off for new installations. Passwordless login remains an explicit deployment opt-in and does not disable camera authentication. Earlier offline-only notes below describe their historical test phases, not the latest authorized event-port investigation.
 
+## Private device settings and environment migration
+
+**465 backend tests passed, 3 skipped; 330 frontend tests passed; TypeScript and production build passed.** New offline coverage includes write-only router/local Camera Account credentials, private atomic persistence and legacy precedence, session/Origin/CSRF/revision checks, explicit destination/password authorization including the event port, verified replacement router authentication without losing temporary restoration, and blocked-policy guards before changing firewall identity. Random persisted (or private keyed legacy) configuration aliases bind both live viewing and recording to the current camera; API-only recreation cannot consume old footage and keeps the restart notice pending until matching media is loaded. UI tests cover secret preserve/replace/clear, failed-save reload, aborts, double submits and stable drafts.
+
+No production service, camera, router, motor command or firewall mutation was used for this implementation's verification. Docker/nginx are unavailable here; the revised dedicated read-only gateway mount, API/media startup ordering, container mDNS resolution and real password-protected router login still need acceptance on the deployment host. Run `make up` once to deploy this version; later camera settings require `docker compose up -d --force-recreate api media`. See [Settings and environment configuration](settings.md). The optional external-binary synthetic media cases remain skipped in this run.
+
+
 ## Motion event delivery investigation
 
 The operator enabled both event subscriptions and motion recording, but no clip appeared after a hand wave. Saved preferences confirmed both flags were armed, and persisted event history was empty. Live, non-movement diagnostics reproduced two compatibility failures: the C200C returns a root subscription path `/event-1024_1024` rejected by the former `/onvif/`-only validator, and advertises a separate event listener on TCP1024 rather than control TCP2020. Sending pulls through 2020 timed out.

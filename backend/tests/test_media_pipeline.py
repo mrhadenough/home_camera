@@ -52,11 +52,22 @@ def test_real_authenticated_media_pipeline(tmp_path, audio_codec):
     tools.mkdir()
     (tools / "ffmpeg").symlink_to(Path(FFMPEG).resolve())
     env = {**os.environ, "PATH": str(tools) + os.pathsep + os.environ.get("PATH", "")}
+    origin = f"http://127.0.0.1:{app_port}"
+    account_file = tmp_path / "camera.json"
+    account_file.write_text(CameraAccount("rtsp://synthetic.invalid/stream1", "fixture-user", "fixture-password").private_json())
+    settings = Settings(origin, "admin", hash_password("fixture-console-password"), tmp_path / "sessions.sqlite3",
+                        camera_mode="live", camera_account_file=account_file,
+                        media_gateway_url=f"http://127.0.0.1:{api_port}",
+                        recording_directory=tmp_path / "recordings", recording_max_seconds=5,
+                        recording_min_free_bytes=0, ffmpeg_binary=FFMPEG)
+    app = create_app(settings)
+    app.state.media_relay.session_interval = 0.05
+    source = app.state.connections.media_source
     config = {
         "api": {"listen": f"127.0.0.1:{api_port}"},
         "rtsp": {"listen": f"127.0.0.1:{rtsp_port}"},
         "webrtc": {"listen": ""}, "log": {"level": "disabled"},
-        "streams": {"input": [], "camera": [f"rtsp://127.0.0.1:{rtsp_port}/input#backchannel=0", "ffmpeg:camera#audio=aac"]},
+        "streams": {"input": [], source: [f"rtsp://127.0.0.1:{rtsp_port}/input#backchannel=0", f"ffmpeg:{source}#audio=aac"]},
     }
     config_path = tmp_path / "go2rtc.yaml"
     config_path.write_text(json.dumps(config))
@@ -73,16 +84,6 @@ def test_real_authenticated_media_pipeline(tmp_path, audio_codec):
         ], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         time.sleep(1)
         assert producer.poll() is None, producer.stderr.read().decode() if producer.poll() is not None else ""
-        origin = f"http://127.0.0.1:{app_port}"
-        account_file = tmp_path / "camera.json"
-        account_file.write_text(CameraAccount("rtsp://synthetic.invalid/stream1", "fixture-user", "fixture-password").private_json())
-        settings = Settings(origin, "admin", hash_password("fixture-console-password"), tmp_path / "sessions.sqlite3",
-                            camera_mode="live", camera_account_file=account_file,
-                            media_gateway_url=f"http://127.0.0.1:{api_port}",
-                            recording_directory=tmp_path / "recordings", recording_max_seconds=5,
-                            recording_min_free_bytes=0, ffmpeg_binary=FFMPEG)
-        app = create_app(settings)
-        app.state.media_relay.session_interval = 0.05
         if os.getenv("CAMERA_BROWSER_SMOKE") == "1":
             from starlette.staticfiles import StaticFiles
             app.mount("/", StaticFiles(directory=Path(__file__).resolve().parents[2] / "frontend/dist", html=True))

@@ -17,12 +17,13 @@ from .boundary import BodyLimitMiddleware
 from .camera import CameraAdapter, CameraStatus, CapabilityState, DemoCamera
 from .config import Settings
 from .firewall import CameraFirewall
-from .router_firewall import FirewallError
+from .router_firewall import FirewallError, Router
 from .live_camera import CameraUnavailable, LiveCamera
 from .media import MediaRelay
 from .recordings import RecordingError, Recordings
 from .events import Events
 from .features import FeatureSettings, FeatureStore
+from .connections import ConnectionStore, ConnectionUpdate
 
 
 class Login(BaseModel):
@@ -73,21 +74,26 @@ class InternetAccessRequest(BaseModel):
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
+    connections = ConnectionStore(settings)
+    settings = connections.active.effective(settings)
     sessions = Sessions(settings.database, settings.session_seconds)
     limiter = LoginLimiter()
     preferences = FeatureStore(sessions, settings)
-    camera: CameraAdapter = LiveCamera(settings) if settings.camera_mode == "live" else DemoCamera()
+    camera: CameraAdapter = (LiveCamera(settings, account=connections.active.account())
+                             if settings.camera_mode == "live" else DemoCamera())
     media = MediaRelay(settings.media_gateway_url, camera if settings.camera_mode == "live" else None,
                        sessions, settings.origin)
 
-    firewall = CameraFirewall(settings)
-    recordings = Recordings(settings)
+    media.set_source(connections.media_source)
+    firewall = CameraFirewall(settings, password=connections.value.router_password.get_secret_value())
+    recordings = Recordings(settings, source=connections.media_source)
     events = Events(settings, camera.account if isinstance(camera, LiveCamera) else None,
                     on_motion=recordings.motion)
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         sessions.initialize(token_hash(f"{settings.username}:{settings.password_hash}:disable_auth={settings.disable_auth}"))
         preferences.initialize()
+        await asyncio.to_thread(connections.prepare_gateway)
         recordings.configure(preferences.value)
         if isinstance(camera, LiveCamera) and camera.onvif:
             camera.onvif.set_velocity(preferences.value.ptz_velocity)
@@ -110,6 +116,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.media_relay = media
     app.state.recordings = recordings
     app.state.events = events
+    app.state.connections = connections
+    app.state.firewall = firewall
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[urlsplit(settings.origin).hostname])
     app.add_middleware(BodyLimitMiddleware)
 
@@ -190,16 +198,81 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return feature_payload()
 
 
+    @app.get("/api/settings/connections", dependencies=[Depends(authenticated)])
+    def connection_settings():
+        with connections.lock:
+            return connections.payload()
+
+    @app.put("/api/settings/connections", dependencies=[Depends(mutation)])
+    def change_connections(payload: ConnectionUpdate, if_match: str | None = Header(default=None)):
+        nonlocal firewall
+        with connections.lock:
+            if if_match != str(connections.revision):
+                raise HTTPException(412, "Connection settings changed; reload before saving")
+            try:
+                value = connections.resolve(payload)
+            except ValueError:
+                raise HTTPException(422, "Invalid connection settings; re-enter credentials when changing destinations") from None
+            previous = connections.value
+            identity_changed = (value.router_url, value.camera_ipv4) != (previous.router_url, previous.camera_ipv4)
+            if identity_changed and firewall.configured:
+                # Never abandon an outstanding restoration window or an unknown policy.
+                try:
+                    with firewall.locked():
+                        blocked = firewall.status_locked()["access"] == "blocked"
+                except (FirewallError, OSError, ValueError, TypeError, KeyError):
+                    blocked = False
+                if not blocked:
+                    raise HTTPException(409, "Block and verify the current camera before changing router or camera IPv4")
+            replacement = (CameraFirewall(value.effective(settings), password=value.router_password.get_secret_value())
+                           if identity_changed else None)
+            password_changed = value.router_password != previous.router_password
+            candidate = None
+            if not identity_changed and firewall.configured and password_changed:
+                candidate = Router(value.router_url, password=value.router_password.get_secret_value() or None, timeout=2)
+                # Do not discard working authentication while a restore deadline
+                # depends on it. Verify the replacement using read-only requests.
+                try:
+                    with firewall.locked():
+                        candidate.rules()
+                except (FirewallError, OSError, ValueError, TypeError, KeyError):
+                    raise HTTPException(502, "Router credentials could not be verified; settings were not saved") from None
+            if replacement is not None and replacement.configured:
+                try:
+                    replacement.toggle.router.rules()
+                except (FirewallError, OSError, ValueError, TypeError, KeyError):
+                    raise HTTPException(502, "Router connection could not be verified; settings were not saved") from None
+            try:
+                if identity_changed:
+                    firewall.stop()
+                # Same-router credential replacement keeps restoration plans and the
+                # worker alive, but replaces its cookie jar: no old login survives.
+                with firewall.guard:
+                    connections.save(value)
+                    if candidate is not None:
+                        firewall.toggle.router = candidate
+            except OSError:
+                if identity_changed:
+                    firewall.start()
+                raise HTTPException(503, "Connection settings could not be saved; reload before retrying") from None
+            if replacement is not None:
+                firewall = replacement
+                app.state.firewall = firewall
+                firewall.start()
+            return connections.payload()
+
     @app.get("/api/camera-internet", dependencies=[Depends(authenticated)])
     def camera_internet():
-        return firewall.status()
+        with connections.lock:
+            return firewall.status()
 
     @app.post("/api/camera-internet", dependencies=[Depends(mutation)])
     def change_camera_internet(payload: InternetAccessRequest):
-        if not firewall.configured:
-            raise HTTPException(503, "Firewall controls are not configured")
         try:
-            return firewall.change(payload.action, payload.duration_seconds)
+            with connections.lock:
+                if not firewall.configured:
+                    raise HTTPException(503, "Firewall controls are not configured")
+                return firewall.change(payload.action, payload.duration_seconds)
         except (FirewallError, OSError, ValueError, TypeError, KeyError):
             # Never include router exceptions, URLs, credentials or snapshots in responses.
             raise HTTPException(502, "Firewall change could not be verified. Inspect router rules.") from None
