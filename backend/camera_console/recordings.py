@@ -181,6 +181,7 @@ class Recordings:
         self.settings = settings
         self.enabled = settings.recording_directory is not None
         self.worker = worker or FFmpegWorker(settings, source=source)
+        self.network_ready = lambda: True
         self.lock = threading.RLock()
         self.directory_fd = None
         self.lock_fd = None
@@ -365,7 +366,7 @@ class Recordings:
         with self.lock:
             active = next((r for r in self._rows() if r["id"] == self.active_id), None)
             available = (self.configured and self.initialized and not self.unavailable and not self.closing
-                         and self.enabled and self.settings.camera_mode == "live" and self.worker.available())
+                         and self.enabled and self.settings.camera_mode == "live" and self.worker.available() and self.network_ready())
             storage = self.storage()
             available = available and not self.unavailable
             if available and not active:
@@ -397,7 +398,12 @@ class Recordings:
 
     def list(self, start=None, end=None, limit=100, reason=None):
         with self.lock:
-            return {"items": [r for r in self._rows() if (reason is None or r["reason"] == reason)
+            rows = self._rows()
+            if self.unavailable or (self.configured and not self.initialized):
+                # Failed storage is not an empty history. Keep the API/UI honest
+                # instead of hiding why motion clips cannot be inspected.
+                raise RecordingError(503, "Recording history is unavailable. Check private storage.")
+            return {"items": [r for r in rows if (reason is None or r["reason"] == reason)
                               and (start is None or start <= r["started_at"] < end)][:limit],
                     "source": "server"}
 
@@ -430,7 +436,7 @@ class Recordings:
                 if state["state"] == "finalizing":
                     raise RecordingError(409, "Recording is still finalizing.")
                 return state
-            if not self.enabled or self.closing or not self.initialized or self.unavailable or self.settings.camera_mode != "live" or not self.worker.available():
+            if not self.enabled or self.closing or not self.initialized or self.unavailable or self.settings.camera_mode != "live" or not self.worker.available() or not self.network_ready():
                 raise RecordingError()
             # Reclaim completed history before deciding whether a new clip fits.
             self.maintain(reserve=1024 * 1024)
@@ -448,6 +454,8 @@ class Recordings:
     def _check(self):
         with self.lock:
             self.maintain()
+            if not self.network_ready():
+                raise WorkerError
             if (self.unavailable or self._usage() >= self.settings.recording_storage_max_bytes or
                     self._free() <= self.settings.recording_min_free_bytes):
                 raise WorkerError

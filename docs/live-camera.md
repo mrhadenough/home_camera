@@ -23,7 +23,26 @@ Read-only discovery uses the router/camera values saved in Settings, or legacy `
 python3 scripts/configure_camera.py --discover-only --router-url http://ESP_UPLINK_IP
 ```
 
-Discovery reads the ESP32's `/mappings` page, resolves device names to camera IPs, and uses the actual STA TCP mapping to camera port 554. A mapping to port 2020 is used for ONVIF **only if it targets the same camera**. Custom external ports are respected. Multiple cameras require `--camera-ipv4 CAMERA_IP`; ambiguous mappings are not guessed. There is no subnet scan, credential probing, firewall change, automatic port forwarding or motor command. The UI-saved router password (or legacy `.local/secrets/router_password` seed) is used only for the saved router origin; an override pointing elsewhere never inherits that password. That is separate from the Camera Account.
+Discovery reads the ESP32's `/mappings` page, resolves device names to camera IPs, and uses the actual STA TCP mapping to camera port 554. Mappings to ports 2020 (ONVIF) and 1024 (Tapo PullPoint) are checked **only for the same camera**. Custom external ports are respected. Multiple cameras require `--camera-ipv4 CAMERA_IP`; ambiguous mappings are not guessed. Normal discovery never scans a subnet, changes firewall rules, forwards ports or sends motor commands. The UI-saved router password (or legacy `.local/secrets/router_password` seed) is used only for the saved router origin; an override pointing elsewhere never inherits that password. That is separate from the Camera Account.
+
+If the router address itself is unreachable, explicitly search the known main-LAN subnet:
+
+```sh
+python3 scripts/configure_camera.py --scan-network 192.168.1.0/24
+```
+
+This bounded, unauthenticated HTTP scan accepts only RFC1918 IPv4 ranges of `/24`
+or smaller. It never follows arbitrary redirects, transmits stored passwords, or changes
+settings. Results are **unverified candidates**, not permission to move credentials.
+Confirm the station MAC and DHCP reservation before authorizing a new destination.
+The camera behind NAT cannot be found by main-LAN multicast scanning. No result
+can also mean a powered-off/disconnected router, filtered management port, another
+subnet, or unsupported firmware—not proof that the camera itself is asleep.
+See [offline recovery](camera-recovery.md) for the diagnostic order.
+To follow DHCP changes automatically rather than repeatedly scan, enable the
+[host-side mDNS watcher](dynamic-router.md). It updates Docker API/media mappings
+together, while keeping saved firewall identity and restoration plans intact.
+
 
 A bounded, unauthenticated RTSP **DESCRIBE** distinguishes a reachable service requesting authentication (`401`), an available description (`200`), and connectivity/protocol failures. Neither response proves decoded video playback. An ONVIF TCP connection check likewise does not verify its credentials or capabilities. Unreachable RTSP aborts before requesting credentials or changing configuration. `make camera-discover` needs no console setup and never prompts for Camera Account credentials.
 
@@ -95,7 +114,8 @@ The player:
 - Starts muted and marks **Live** only after decoded video is actually playing.
 - Offers explicit Unmute/Mute when audio is negotiated. The private gateway can convert G.711 audio to AAC through FFmpeg while retaining native H.264 video.
 - Downloads **Snapshot** as a JPEG of the currently displayed frame, not a server recording or separate camera snapshot request.
-- Has manual reconnect and camera diagnostics refresh. Unavailable PTZ discovery gets at most three automatic status retries (after 2.5, 5 and 10 seconds); successful, unsupported and unconfigured states do not poll. No movement is retried automatically. Pending MSE data and retained history are bounded; navigation/logout releases the socket and object URLs.
+- Bounds startup and post-playing stalls to 15 seconds. Video-only recovery retries after 1, 2 and 4 seconds, then keeps trying every 30 seconds for long outages while visible and online. Thirty seconds of sustained visible playback replenishes fast retries. Reconnect starts muted; terminal auth/origin/codec failures and deliberate visible-tab pauses are not retried. Background browser-imposed pauses can recover when returning. Manual reconnect remains under **More**.
+- Offers a separate camera diagnostics refresh. Live diagnostics refresh every 30 seconds while visible and online; failed initial requests/unavailable PTZ use 2.5/5/10-second retries before continuing every 30 seconds. The API independently performs cached read-only camera probes and event initialization recovery every 30 seconds without a browser. No movement or manual recording action is retried automatically. Pending MSE data and retained history are bounded; navigation/logout releases sockets, timers and object URLs.
 
 The gateway shares camera connections across viewers. The API limits simultaneous relays to four. RTSP resources, ESP32 throughput, codec compatibility and multiple-viewer behavior still need testing on the actual device.
 
@@ -103,7 +123,7 @@ The gateway shares camera connections across viewers. The API limits simultaneou
 
 ONVIF discovery reads device identity, media/PTZ capabilities, profile, velocity ranges, timeout range and, when available, device UTC time for WS-Security clock alignment. It never sets the clock, moves, calibrates, reboots or changes settings. Discovered service addresses are rewritten onto the configured origin for NAT; unsafe paths, redirects, XML entities and oversized responses are rejected.
 
-A refresh used to be necessary after transient discovery failure because failures were cached for 30 seconds and the page never retried a valid-but-unavailable response. Failed probes now have a two-second cache, and the UI makes bounded recovery requests. A busy probe preserves known capability state. Discovery stays separate from movement commands, so a delayed probe cannot queue a move after Stop.
+A refresh used to be necessary after transient discovery failure because failures were cached for 30 seconds and the page never retried a valid-but-unavailable response. Failed probes now have a two-second cache; UI recovery continues at a conservative rate after the fast retries, and a server monitor refreshes discovery independently. A busy probe preserves known capability state. Discovery stays separate from movement commands, so a delayed probe cannot queue a move after Stop.
 
 Directional controls are enabled only when the camera advertises suitable velocity space and a valid camera-side timeout no longer than **1 second**. Each click requests one **250 ms** pulse at the selected speed (100% by default). The independent server Stop watchdog and final Stop still use the requested step duration; the camera Timeout is the greater of that duration and the camera's advertised minimum, rounded upward to milliseconds. The rounded value must stay within the advertised maximum and the one-second safety cap. Thus this C200C receives a one-second fallback timeout, not an unsupported 250 ms timeout or its ten-minute maximum. If Stop cannot reach the camera, movement may last up to the fallback timeout; physical stopping is not guaranteed by software. Concurrent moves are rejected, not queued; Stop is prioritized and invalidates pending dispatches. A failed Stop inhibits more movement until a successful explicit Stop. The last-known Stop target is retained when rediscovery fails.
 

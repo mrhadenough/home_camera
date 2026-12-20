@@ -49,6 +49,67 @@ const payload = () => JSON.parse(puts().at(-1)![1]!.body as string)
 async function savedMessage() { await screen.findByText(/^Connections saved\./) }
 
 describe('Connection settings', () => {
+  it('links to the saved router firewall in a separate tab without using draft addresses or credentials', async () => {
+    await open()
+    const link = screen.getByRole('link', { name: 'Open router firewall' })
+    expect(link).toHaveAttribute('href', 'http://192.168.1.1/firewall')
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+    change('Router URL', 'http://192.168.1.47:8080')
+    expect(link).toHaveAttribute('href', 'http://192.168.1.1/firewall')
+    expect(fetchMock).toHaveBeenCalledOnce()
+    change('Router password', 'private-router-password')
+    submit()
+    await savedMessage()
+    expect(screen.getByRole('link', { name: 'Open router firewall' })).toHaveAttribute('href', 'http://192.168.1.47:8080/firewall')
+    expect(screen.getByRole('link').outerHTML).not.toContain('private-router-password')
+  })
+
+  it.each(['', 'javascript:alert(1)', '//router.local', 'http://user:secret@router.local', 'http://router.local/admin', 'http://router.local/?query=secret'])('does not expose an unsafe or unconfigured router link: %s', async router_url => {
+    persisted.values.router_url = router_url
+    await open()
+    expect(screen.queryByRole('link', { name: 'Open router firewall' })).not.toBeInTheDocument()
+  })
+
+  it('displays the named router transport instead of the old IP while preserving policy identity on save', async () => {
+    const policyUrl = 'http://192.168.1.46'
+    persisted.values.router_url = policyUrl
+    persisted.router_transport = { hostname: 'esp32-nat-router.local', router_url: 'http://esp32-nat-router.local' }
+    persisted.restart_required = true
+    fetchMock.mockImplementation(async url => response(url === '/api/router-network'
+      ? { enabled: true, hostname: 'esp32-nat-router.local', active_ipv4: '192.168.1.42', observed_ipv4: '192.168.1.42', state: 'ready', checked_at: null, changed_at: null }
+      : persisted))
+    await open()
+    expect(screen.getByRole('link', { name: 'Open router firewall' })).toHaveAttribute('href', 'http://esp32-nat-router.local/firewall')
+    expect(screen.getByLabelText('Router URL')).toHaveValue('http://esp32-nat-router.local')
+    expect(screen.getByText('Saved firewall restoration identity')).toBeInTheDocument()
+    expect(screen.getByText(policyUrl)).toBeInTheDocument()
+    expect(screen.getByText(/It is not the current transport address/)).toBeInTheDocument()
+    expect(screen.getByLabelText('Router URL')).toBeDisabled()
+    expect(await screen.findByText('Router discovery · Transport current')).toBeInTheDocument()
+    expect(screen.getByText('make camera-apply')).toBeInTheDocument()
+    change('Camera username', 'unsaved-camera-draft')
+    expect(screen.getByLabelText('Camera username')).toHaveValue('unsaved-camera-draft')
+    expect(puts()).toHaveLength(0)
+    submit()
+    await savedMessage()
+    expect(payload().router_url).toBe(policyUrl)
+    expect(payload().router_password).toBeNull()
+    expect(screen.getByLabelText('Router URL')).toHaveValue('http://esp32-nat-router.local')
+  })
+
+  it('explicitly identifies a literal saved URL when automatic routing is not enabled', async () => {
+    persisted.values.router_url = 'http://192.168.1.46'
+    await open()
+    expect(screen.getByLabelText('Router URL')).toHaveValue('http://192.168.1.46')
+    expect(screen.getByText(/Automatic router routing is not enabled/)).toBeInTheDocument()
+    expect(screen.getByText('make camera-monitor-enable MONITOR_ARGS=--trust-mdns')).toBeInTheDocument()
+    expect(screen.queryByText('Saved firewall restoration identity')).not.toBeInTheDocument()
+    expect(fetchMock.mock.calls.some(([url]) => url === '/api/router-network')).toBe(false)
+    expect(puts()).toHaveLength(0)
+  })
+
+
   it('preserves secrets with null, sends the revision/CSRF, and saves IPv4 as an immediate firewall-only change', async () => {
     const { onSaved } = await open({ activeMode: 'demo' })
     expect(screen.getByRole('button', { name: 'Save connections' })).toBeDisabled()

@@ -67,3 +67,20 @@ def test_standalone_targets(make_project, target, expected):
     result, calls = make_project(target)
     assert result.returncode == 0, result.stderr
     assert calls == expected
+
+
+@pytest.mark.parametrize("target,action", [("up", "up --build -d"), ("down", "down"), ("camera-apply", "up -d --force-recreate api media")])
+def test_normal_operations_preserve_applied_mdns_override(make_project, tmp_path, target, action):
+    override = tmp_path / ".local/router-discovery/compose.json"
+    override.parent.mkdir(parents=True)
+    override.write_text("{}")
+    result, calls = make_project(target)
+    assert result.returncode == 0, result.stderr
+    assert calls[-1] == f"compose -f compose.yaml -f .local/router-discovery/compose.json {action}"
+
+
+@pytest.mark.parametrize("target,flag", [("camera-monitor-enable", ""), ("camera-monitor-disable", "--disable ")])
+def test_monitor_service_targets_forward_explicit_opt_in_without_setup_or_docker(make_project, target, flag):
+    result, calls = make_project(target, "MONITOR_ARGS=--trust-mdns --hostname router.local")
+    assert result.returncode == 0, result.stderr
+    assert calls == [f"scripts/install_monitoring.py {flag}--trust-mdns --hostname router.local"]

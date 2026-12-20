@@ -41,9 +41,17 @@ make camera-connect              # enter the Camera Account privately once, then
 
 Initial CLI setup discovers endpoints from the configured ESP32's connected-device and forwarding tables. Alternatively, enter the endpoints and existing local Camera Account in Settings. After the first UI connection save, use Settings for subsequent credential changes; `make camera-discover` remains available for read-only diagnostics and uses the saved router password. Discovery cannot retrieve the camera password. ONVIF/PTZ needs a separate TCP 2020 mapping; disabling firewall rules does not create one. See [live camera setup and control safety](docs/live-camera.md). Do not send passwords in chat.
 
+For unattended router IP changes on a trusted LAN, run once on the Linux deployment host after `make up`:
+
+```sh
+make camera-monitor-enable MONITOR_ARGS=--trust-mdns
+```
+
+This explicitly trusts `esp32-nat-router.local` and installs/enables a restarting user service. It refreshes camera and firewall transport together, preserving ACLs and restoration records. Boot/logout operation also needs administrator-approved user lingering; the installer checks and warns but never changes host privileges. See [automatic monitoring and recovery](docs/dynamic-router.md). Stop the watcher deliberately before taking the deployment down for maintenance.
+
 For storage limits, native event history and opt-in motion clips, see [recording/events setup and acceptance](docs/recordings-events.md). For the PTZ failure and native motor research, see [movement investigation](docs/ptz-research.md). Do not flash replacement firmware or run calibration to test motor sound automatically.
 
-The compact **Live** toolbar provides icon buttons for pan/tilt, snapshots, audio, recording, zoom and extra controls. The four-arrow icon opens the movement pad; one small panel opens at a time outside the video. Mobile portrait panels stay below the stream, while short landscape and desktop layouts dock them beside it. **History** contains recordings/events and **Settings** manages persistent feature switches. Technical diagnostics and recording limits expand on demand. A few automatic PTZ discovery retries recover transient startup failures; commands are never replayed automatically.
+The compact **Live** toolbar provides icon buttons for pan/tilt, snapshots, audio, recording, zoom and extra controls. The four-arrow icon opens the movement pad; one small panel opens at a time outside the video. Mobile portrait panels stay below the stream, while short landscape and desktop layouts dock them beside it. **History** contains recordings/events and **Settings** manages persistent feature switches. Technical diagnostics and recording limits expand on demand. Camera diagnostics, event initialization and firewall health recover/check automatically while the API runs; video keeps reconnecting slowly after long outages. Commands are never replayed automatically.
 
 ## Read first
 

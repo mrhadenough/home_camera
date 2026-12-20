@@ -3,7 +3,8 @@ export const streamCodecs = ['avc1.640029', 'avc1.64002A', 'avc1.640033', 'mp4a.
 const h264Profiles = ['avc1.42E01E', 'avc1.4D401F', 'avc1.640029', 'avc1.64002A', 'avc1.640033']
 export const MAX_PENDING_BYTES = 8 * 1024 * 1024
 export type StreamState = 'connecting' | 'live' | 'offline' | 'unsupported' | 'expired' | 'denied'
-type Callbacks = { state: (state: StreamState) => void; audio: (available: boolean) => void; expired: () => void }
+type Callbacks = { state: (state: StreamState) => void; audio: (available: boolean) => void; expired: () => void; paused?: (paused: boolean) => void }
+const PLAYBACK_TIMEOUT_MS = 15000
 
 export function liveSocketUrl() {
   const url = new URL('/api/live/ws', window.location.origin)
@@ -23,11 +24,19 @@ export function startLiveStream(video: HTMLVideoElement, callbacks: Callbacks): 
   let inFlightBytes = 0
   let lastPrune = 0
   let timeout: ReturnType<typeof setTimeout> | undefined
+  let hasPlayed = false
+  let userPaused = false
+
+  function clearDeadline() { clearTimeout(timeout); timeout = undefined }
+  function armDeadline() {
+    // Repeated waiting/stalled events must not extend an existing deadline.
+    if (!closed && !userPaused && timeout === undefined) timeout = setTimeout(failed, PLAYBACK_TIMEOUT_MS)
+  }
 
   function cleanup() {
     if (closed) return
     closed = true
-    clearTimeout(timeout)
+    clearDeadline()
     if (socket) {
       socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null
       socket.close()
@@ -39,7 +48,8 @@ export function startLiveStream(video: HTMLVideoElement, callbacks: Callbacks): 
     video.removeEventListener('playing', playing)
     video.removeEventListener('waiting', waiting)
     video.removeEventListener('stalled', waiting)
-    video.removeEventListener('pause', waiting)
+    video.removeEventListener('pause', paused)
+    video.removeEventListener('play', resumed)
     video.removeEventListener('error', failed)
     video.removeEventListener('ended', failed)
     video.removeEventListener('emptied', waiting)
@@ -61,15 +71,36 @@ export function startLiveStream(video: HTMLVideoElement, callbacks: Callbacks): 
   function failed() { fail('offline') }
   function mediaClosed() { if (!closed) failed() }
   function playing() {
-    if (closed || !source || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return
-    clearTimeout(timeout)
+    if (closed || video.paused || !source || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return
+    hasPlayed = true
+    clearDeadline()
     callbacks.state('live') // Never inferred from socket open, codec negotiation or buffered bytes.
   }
-  function waiting() { if (!closed) callbacks.state('connecting') }
+  function waiting() {
+    if (closed) return
+    callbacks.state('connecting')
+    if (hasPlayed) armDeadline()
+  }
+  function paused() {
+    if (closed) return
+    // Background tabs may be paused by the browser, not by the operator.
+    // Keep recovery armed so returning after idle does not require a reload.
+    if (document.hidden && !userPaused) { waiting(); return }
+    userPaused = true
+    clearDeadline()
+    callbacks.paused?.(true)
+    callbacks.state('connecting')
+  }
+  function resumed() {
+    if (closed) return
+    userPaused = false
+    callbacks.paused?.(false)
+    armDeadline() // A user resume must also reach playable video within a bounded time.
+  }
   function updated() {
     pendingBytes -= inFlightBytes
     inFlightBytes = 0
-    if (!closed && video.paused && source?.buffered.length) void video.play().catch(() => { /* User can select Play video. */ })
+    if (!closed && !userPaused && video.paused && source?.buffered.length) void video.play().catch(() => { /* User can select Play video. */ })
     pump()
   }
   function pump() {
@@ -117,7 +148,8 @@ export function startLiveStream(video: HTMLVideoElement, callbacks: Callbacks): 
     video.addEventListener('playing', playing)
     video.addEventListener('waiting', waiting)
     video.addEventListener('stalled', waiting)
-    video.addEventListener('pause', waiting)
+    video.addEventListener('pause', paused)
+    video.addEventListener('play', resumed)
     video.addEventListener('error', failed)
     video.addEventListener('ended', failed)
     video.addEventListener('emptied', waiting)
@@ -160,8 +192,8 @@ export function startLiveStream(video: HTMLVideoElement, callbacks: Callbacks): 
     }
     socket.onerror = failed
     socket.onclose = event => fail(event.code === 4401 ? 'expired' : event.code === 4403 ? 'denied' : 'offline')
-    // One bounded connection deadline, not a camera/status polling interval. Reconnect is manual.
-    timeout = setTimeout(failed, 15000)
+    // Bound startup and, after playing, each stall. The viewer owns retry policy.
+    armDeadline()
   } catch { failed() }
   return cleanup
 }

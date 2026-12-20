@@ -140,3 +140,131 @@ def test_probe_does_not_send_credentials_or_injected_requests(url, monkeypatch):
     monkeypatch.setattr(socket, "create_connection", lambda *a, **kw: pytest.fail("must reject before connecting"))
     with pytest.raises(DiscoveryError):
         probe_rtsp(url)
+
+
+def test_event_port_mapping_is_resolved_for_same_camera_only():
+    page = mappings([["STA", "TCP", 8554, "C200C", 554],
+                     ["STA", "TCP", 9024, "C200C", 1024],
+                     ["STA", "TCP", 1024, "192.168.4.3", 1024]])
+    assert camera_from_mappings(page, "http://router.local:8080").events_origin == "http://router.local:9024"
+    with pytest.raises(DiscoveryError, match="Multiple event"):
+        camera_from_mappings(mappings([["STA", "TCP", 8554, "C200C", 554],
+                                      ["STA", "TCP", 1024, "C200C", 1024],
+                                      ["STA", "TCP", 9024, "C200C", 1024]]), "http://router.local")
+
+
+@pytest.mark.parametrize("network", ["0.0.0.0/0", "192.168.0.0/16", "192.168.1.3/24", "8.8.8.0/24",
+                                      "127.0.0.0/24", "169.254.1.0/24", "224.0.0.0/24", "192.0.2.0/24", "::1/128", "bad"])
+def test_scan_rejects_nonlocal_or_large_ranges_before_network_io(network, monkeypatch):
+    monkeypatch.setattr(discovery, "_router_candidate", lambda *a: pytest.fail("must validate before probing"))
+    with pytest.raises(DiscoveryError):
+        discovery.scan_routers(network)
+
+
+def test_scan_is_explicit_bounded_and_never_uses_saved_passwords(monkeypatch):
+    calls = []
+    def probe(host, timeout):
+        calls.append((host, timeout))
+        return {"router_url": "http://" + host, "access": "login_required"} if host.endswith(".2") else None
+    monkeypatch.setattr(discovery, "_router_candidate", probe)
+    assert discovery.scan_routers("192.168.1.0/30") == [{"router_url": "http://192.168.1.2", "access": "login_required"}]
+    assert sorted(calls) == [("192.168.1.1", 0.6), ("192.168.1.2", 0.6)]
+
+
+@pytest.mark.parametrize(("status", "body", "expected"), [
+    (200, '<table class="data-table"><tr><td>Interface</td><td>Protocol</td><td>Ext. Port</td><td>Internal IP</td><td>Int. Port</td></tr></table>', "mappings_available"),
+    (200, '<title>ESP32 NAT Router Login</title><input name="login_password">', "login_required"),
+    (200, '<title>Unrelated Device</title><input name="login_password">', None),
+    (302, '<title>ESP32 NAT Router</title><input name="login_password">', None),
+    (200, 'x' * 262145, None),
+])
+def test_candidate_fingerprinting_never_authenticates_or_follows_redirects(status, body, expected, monkeypatch):
+    calls = []
+    class Response:
+        def read(self, size):
+            assert size == 262145
+            return body.encode()[:size]
+    response = Response()
+    response.status = status
+    class Connection:
+        def __init__(self, host, port, timeout):
+            assert (host, port, timeout) == ("192.168.1.2", 80, 0.6)
+        def connect(self):
+            self.sock = self
+        def shutdown(self, _how):
+            pass
+        def request(self, method, path, headers):
+            calls.append((method, path, headers))
+        def getresponse(self):
+            return response
+        def close(self):
+            calls.append("closed")
+    monkeypatch.setattr(discovery.http.client, "HTTPConnection", Connection)
+    result = discovery._router_candidate("192.168.1.2", 0.6)
+    assert result == ({"router_url": "http://192.168.1.2", "access": expected} if expected else None)
+    assert calls == [("GET", "/mappings", {"Connection": "close"}), "closed"]
+
+
+@pytest.mark.parametrize("drip_headers", [False, True])
+def test_candidate_absolute_deadline_interrupts_slow_headers_and_body(monkeypatch, drip_headers):
+    import time
+    real_connection = discovery.http.client.HTTPConnection
+    stop = threading.Event()
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.settimeout(2)
+        port = listener.getsockname()[1]
+        def serve():
+            try:
+                with listener.accept()[0] as stream:
+                    stream.settimeout(2)
+                    request = stream.recv(4096)
+                    assert b"GET /mappings" in request and b"Authorization" not in request
+                    stream.sendall(b"HTTP/1.1 200 OK\r\nX-Slow: " if drip_headers else
+                                   b"HTTP/1.1 200 OK\r\nContent-Length: 10000\r\n\r\n")
+                    end = time.monotonic() + 2
+                    while time.monotonic() < end and not stop.wait(0.03):
+                        stream.sendall(b"x")
+            except OSError:
+                pass
+        thread = threading.Thread(target=serve)
+        thread.start()
+        monkeypatch.setattr(discovery.http.client, "HTTPConnection",
+                            lambda _host, _port, timeout: real_connection("127.0.0.1", port, timeout=timeout))
+        begin = time.monotonic()
+        try:
+            assert discovery._router_candidate("192.168.1.2", 0.2) is None
+            assert time.monotonic() - begin < 1
+        finally:
+            stop.set()
+            thread.join(3)
+        assert not thread.is_alive()
+
+
+def test_protected_router_candidate_follows_only_exact_relative_auth_redirect(monkeypatch):
+    calls = []
+    class Response:
+        def __init__(self, status, body=b""):
+            self.status, self.body = status, body
+        def getheader(self, name):
+            return "/?auth_required=1" if name == "Location" else None
+        def read(self, size):
+            return self.body[:size]
+    responses = iter([Response(303), Response(200, b'<title>ESP32 NAT Router</title><input name="login_password">')])
+    class Connection:
+        def __init__(self, *a, **k):
+            self.sock = self
+        def connect(self):
+            pass
+        def shutdown(self, _how):
+            pass
+        def request(self, method, path, headers):
+            calls.append((method, path, headers))
+        def getresponse(self):
+            return next(responses)
+        def close(self):
+            pass
+    monkeypatch.setattr(discovery.http.client, "HTTPConnection", Connection)
+    assert discovery._router_candidate("192.168.1.42", 0.6) == {"router_url": "http://192.168.1.42", "access": "login_required"}
+    assert calls == [("GET", "/mappings", {"Connection": "close"}), ("GET", "/", {"Connection": "close"})]

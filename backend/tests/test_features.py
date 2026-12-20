@@ -173,6 +173,36 @@ class Worker:
         return 1
 
 
+def test_changed_motion_flows_through_event_history_to_ready_recording(settings):
+    import xml.etree.ElementTree as ET
+    from camera_console.events import normalize, WSNT
+    from camera_console.onvif import TT
+    app = create_app(settings)
+    app.state.recordings.worker = Worker()
+    consumer = fake_events(app)
+    with TestClient(app, base_url=ORIGIN) as client:
+        h = headers(client)
+        values = client.get("/api/settings").json()["values"]
+        values.update(onvif_events_enabled=True, motion_recording_enabled=True)
+        assert save(client, values, h).status_code == 200
+        wait_for(consumer.motion_listening)
+        assert client.get("/api/system").json()["recording_armed"]
+        notification = ET.fromstring(f'''<root xmlns:w="{WSNT}" xmlns:t="{TT}">
+          <w:NotificationMessage><w:Topic>RuleEngine/CellMotionDetector/Motion</w:Topic>
+          <w:Message><t:Message UtcTime="2026-01-01T00:00:00Z" PropertyOperation="Changed">
+          <t:Data><t:SimpleItem Name="IsMotion" Value="true"/></t:Data>
+          </t:Message></w:Message></w:NotificationMessage></root>''')
+        consumer._save(normalize(notification))
+        assert client.get("/api/events").json()["motion_recording"]["last_result"] == "started"
+        wait_for(lambda: client.get("/api/recording").json()["state"] == "recording")
+        assert client.post("/api/recording", json={"action": "stop"}, headers=h).status_code == 200
+        wait_for(lambda: app.state.recordings.active_id is None)
+        clip = client.get("/api/recordings?reason=motion").json()["items"][0]
+        assert clip["reason"] == "motion" and clip["state"] == "ready"
+        assert client.get(f"/api/recordings/{clip['id']}/media").status_code == 200
+
+
+
 def test_active_policy_guard_and_turning_recording_off_stops_clip(settings):
     app = create_app(settings)
     app.state.recordings.worker = Worker()

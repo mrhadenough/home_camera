@@ -66,7 +66,7 @@ function Brand() { return <div className="brand"><Icon name="camera" size={20} /
 function errorMessage(e: unknown) { return e instanceof Error ? e.message : 'Something went wrong. Please try again.' }
 
 function useResource<T>(loader: (signal?: AbortSignal) => Promise<T>, expired: () => void, authDisabled = false) {
-  const [state, setState] = useState<{ data?: T; error?: string; loading: boolean }>({ loading: true })
+  const [state, setState] = useState<{ data?: T; error?: string; loading: boolean; retryable?: boolean }>({ loading: true })
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     const controller = new AbortController()
@@ -76,7 +76,8 @@ function useResource<T>(loader: (signal?: AbortSignal) => Promise<T>, expired: (
     }).catch(e => {
       if (controller.signal.aborted) return
       if (e instanceof ApiError && (e.status === 401 || (authDisabled && e.status === 403))) expired()
-      else setState({ error: errorMessage(e), loading: false })
+      else setState({ error: errorMessage(e), loading: false,
+        retryable: !(e instanceof ApiError) || !e.status || e.status >= 500 || [408, 429].includes(e.status) })
     })
     return () => controller.abort()
   }, [loader, expired, attempt, authDisabled])
@@ -99,15 +100,26 @@ function Console({ session, onSignOut, onExpired }: { session: Session; onSignOu
   const heading = useRef<HTMLHeadingElement>(null)
   const camera = useResource(api.camera, onExpired, session.auth_disabled)
   const cameraRecoveryAttempts = useRef(0)
-  const recoveringCamera = useRef(false)
   useEffect(() => {
-    if (camera.loading) return
-    if (camera.data) recoveringCamera.current = camera.data.mode === 'live' &&
-      camera.data.capabilities.some(c => c.id === 'ptz' && c.state === 'temporarily_unavailable')
-    if (!recoveringCamera.current || cameraRecoveryAttempts.current >= 3) return
-    const timer = setTimeout(() => { cameraRecoveryAttempts.current++; camera.retry() }, [2500, 5000, 10000][cameraRecoveryAttempts.current])
-    return () => clearTimeout(timer)
-  }, [camera.data, camera.loading, camera.error, camera.retry])
+    if (camera.loading || (camera.error && !camera.retryable)) return
+    if (!camera.error && camera.data?.mode !== 'live') return
+    const recovering = !!camera.error || camera.data?.capabilities.some(c => c.id === 'ptz' && c.state === 'temporarily_unavailable')
+    if (!recovering) cameraRecoveryAttempts.current = 0
+    const delay = recovering ? [2500, 5000, 10000][cameraRecoveryAttempts.current] ?? 30000 : 30000
+    function refresh() {
+      if (document.hidden || navigator.onLine === false) return
+      if (recovering) cameraRecoveryAttempts.current = Math.min(cameraRecoveryAttempts.current + 1, 3)
+      camera.retry()
+    }
+    const timer = setTimeout(refresh, delay)
+    document.addEventListener('visibilitychange', refresh)
+    window.addEventListener('online', refresh)
+    return () => {
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', refresh)
+      window.removeEventListener('online', refresh)
+    }
+  }, [camera.data, camera.loading, camera.error, camera.retryable, camera.retry])
   const recordings = useResource(api.recordings, onExpired, session.auth_disabled)
   const events = useResource(api.events, onExpired, session.auth_disabled)
   const system = useResource(api.system, onExpired)
@@ -143,7 +155,7 @@ function Console({ session, onSignOut, onExpired }: { session: Session; onSignOu
           ['Mode', diagnostic(system.data?.mode === 'live' ? 'Live' : 'Demo')], ['Camera configured', diagnostic(system.data?.camera_configured ? 'Yes' : 'No')], ['Recording armed', diagnostic(system.data?.recording_armed ? 'Yes · motion clips armed · server reported' : 'No · motion clips not armed')], ['Storage', diagnostic(system.data?.storage.configured ? 'Configured · server reported' : 'Not configured')], ['Server version', system.data?.version ?? 'Unavailable'], ['API health', health.data ? health.data.mode === 'demo' ? 'OK · demo API only' : 'OK · live API' : health.loading ? 'Checking…' : 'Unavailable'],
         ]} /><p className="fine">A healthy API does not indicate a connected or working camera.</p></Card><Card title="Events & integrations"><Diagnostics rows={[
           ['Event subscription', subscriptionLabel(events.data?.subscription)], ['Event history', events.data ? `${events.data.items.length} received · server history` : 'Unavailable'], ['Video / hardware control routes', camera.data?.mode === 'live' ? 'Authenticated stream / bounded PTZ' : 'Not configured'], ['Public media routes', 'None'],
-        ]} /><p className="fine">Events and motion clips can be enabled separately above. Subscription status is not proof of motion delivery.</p></Card><Card title="Feature boundaries"><p className="muted">Snapshots use the playing browser frame. Audio depends on stream negotiation. Auto tracking and person detection are camera-side settings managed in the Tapo app.</p><p className="fine">Connection credentials and addresses can be saved above; camera changes require API + media recreation. Deployment authentication and private storage paths stay server-managed. The console retries unavailable pan & tilt discovery a few times at startup; it never retries a movement automatically.</p></Card></div></details></>}
+        ]} /><p className="fine">Events and motion clips can be enabled separately above. Subscription status is not proof of motion delivery.</p></Card><Card title="Feature boundaries"><p className="muted">Snapshots use the playing browser frame. Audio depends on stream negotiation. Auto tracking and person detection are camera-side settings managed in the Tapo app.</p><p className="fine">Connection credentials and addresses can be saved above; camera changes require API + media recreation. Deployment authentication and private storage paths stay server-managed. Camera diagnostics and video recover automatically while visible and online; movement and manual recording commands are never replayed.</p></Card></div></details></>}
       </main>
     </div>
   </div>

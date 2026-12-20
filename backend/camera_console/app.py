@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from dataclasses import replace
 import asyncio
 from typing import Literal
 import hmac
@@ -24,6 +25,7 @@ from .recordings import RecordingError, Recordings
 from .events import Events
 from .features import FeatureSettings, FeatureStore
 from .connections import ConnectionStore, ConnectionUpdate
+from .monitoring import RecoveryMonitor
 
 
 class Login(BaseModel):
@@ -76,19 +78,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     connections = ConnectionStore(settings)
     settings = connections.active.effective(settings)
+    settings = replace(settings, onvif_events_origin=connections.network.url(settings.onvif_events_origin))
     sessions = Sessions(settings.database, settings.session_seconds)
     limiter = LoginLimiter()
     preferences = FeatureStore(sessions, settings)
-    camera: CameraAdapter = (LiveCamera(settings, account=connections.active.account())
+    camera: CameraAdapter = (LiveCamera(settings, account=connections.network.account(connections.active.account()))
                              if settings.camera_mode == "live" else DemoCamera())
     media = MediaRelay(settings.media_gateway_url, camera if settings.camera_mode == "live" else None,
                        sessions, settings.origin)
 
+    media.network_ready = connections.network.ready
+    if isinstance(camera, LiveCamera) and camera.onvif:
+        camera.onvif.network_ready = connections.network.ready
     media.set_source(connections.media_source)
     firewall = CameraFirewall(settings, password=connections.value.router_password.get_secret_value())
     recordings = Recordings(settings, source=connections.media_source)
+    recordings.network_ready = connections.network.ready
     events = Events(settings, camera.account if isinstance(camera, LiveCamera) else None,
                     on_motion=recordings.motion)
+    events.network_ready = connections.network.ready
+    recovery = RecoveryMonitor(camera, events)
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         sessions.initialize(token_hash(f"{settings.username}:{settings.password_hash}:disable_auth={settings.disable_auth}"))
@@ -105,9 +114,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await asyncio.to_thread(recordings.initialize)
         await asyncio.to_thread(events.configure, preferences.value)
         await asyncio.to_thread(events.start)
+        async def pair_camera():
+            while not connections.paired:
+                try:
+                    await asyncio.to_thread(connections.refresh_pair)
+                except (OSError, ValueError):
+                    logging.getLogger(__name__).warning("Camera pairing marker could not be updated; automatic router cutover remains paused.")
+                if not connections.paired:
+                    await asyncio.sleep(1)
+        pair_task = asyncio.create_task(pair_camera())
+        recovery.start()
         try:
             yield
         finally:
+            pair_task.cancel()
+            await asyncio.gather(pair_task, return_exceptions=True)
+            await asyncio.to_thread(recovery.stop)
             await asyncio.to_thread(events.stop)
             await asyncio.to_thread(recordings.shutdown)
             await asyncio.to_thread(firewall.stop)
@@ -116,6 +138,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.media_relay = media
     app.state.recordings = recordings
     app.state.events = events
+    app.state.recovery = recovery
     app.state.connections = connections
     app.state.firewall = firewall
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[urlsplit(settings.origin).hostname])
@@ -198,6 +221,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return feature_payload()
 
 
+    @app.get("/api/router-network", dependencies=[Depends(authenticated)])
+    def router_network():
+        return connections.network.status()
+
+
     @app.get("/api/settings/connections", dependencies=[Depends(authenticated)])
     def connection_settings():
         with connections.lock:
@@ -214,6 +242,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except ValueError:
                 raise HTTPException(422, "Invalid connection settings; re-enter credentials when changing destinations") from None
             previous = connections.value
+            if connections.network.hostname and value.router_url != previous.router_url:
+                raise HTTPException(409, "Router transport is managed by the host mDNS watcher; disable it before changing router identity")
             identity_changed = (value.router_url, value.camera_ipv4) != (previous.router_url, previous.camera_ipv4)
             if identity_changed and firewall.configured:
                 # Never abandon an outstanding restoration window or an unknown policy.
@@ -229,7 +259,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             password_changed = value.router_password != previous.router_password
             candidate = None
             if not identity_changed and firewall.configured and password_changed:
-                candidate = Router(value.router_url, password=value.router_password.get_secret_value() or None, timeout=2)
+                route = {"connect_host": settings.router_hostname} if settings.router_hostname else {}
+                candidate = Router(value.router_url, password=value.router_password.get_secret_value() or None, timeout=2, **route)
+                candidate.network_ready = connections.network.ready
                 # Do not discard working authentication while a restore deadline
                 # depends on it. Verify the replacement using read-only requests.
                 try:

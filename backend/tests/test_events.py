@@ -351,6 +351,84 @@ def test_history_is_bounded_and_disabled_on_unsafe_database(settings, account, m
     retry.stop()
 
 
+
+@pytest.mark.parametrize("reset_clock", [False, True])
+def test_reconnect_accepts_new_motion_after_missing_inactive_and_reset_camera_clock(settings, account, monkeypatch, reset_clock):
+    settings.motion_recording_enabled = True
+    result, client = service(settings, account, monkeypatch)
+    calls = []
+    result.on_motion = lambda: calls.append("motion") or "started"
+    result._cycle()
+    assert calls == ["motion"]
+    first_id = result.status()["items"][0]["id"]
+    # The camera disconnected while active: its inactive notification was lost.
+    # It may also repeat the camera timestamp after reboot. Neither situation
+    # may suppress a fresh Changed event in this new subscription.
+    if not reset_clock:
+        client.payload = notice().replace("00:00:00Z", "00:00:01Z")
+    result.wake.clear()
+    result._cycle()
+    assert calls == ["motion", "motion"]
+    assert len(result.status()["items"]) == 2
+    assert first_id in {row["id"] for row in result.status()["items"]}
+    assert all("subscription_id" not in row for row in result.status()["items"])
+    # Repeated packets in this lease are still coalesced.
+    result._save(normalize(xml(client.payload)))
+    assert len(result.status()["items"]) == 2
+    assert calls == ["motion", "motion"]
+    result.stop()
+
+
+def test_reconnect_initialization_never_triggers_a_clip(settings, account, monkeypatch):
+    settings.motion_recording_enabled = True
+    result, client = service(settings, account, monkeypatch)
+    calls = []
+    result.on_motion = lambda: calls.append("motion") or "started"
+    result._cycle()
+    result.wake.clear()
+    client.payload = notice(operation="Initialized")
+    result._cycle()
+    assert calls == ["motion"]
+    result.stop()
+
+
+def test_first_changed_notification_is_armed_before_worker_start(settings, account, monkeypatch):
+    settings.onvif_events_enabled = False
+    result = Events(settings, account, FakeClient())
+    calls = []
+    result.on_motion = lambda: calls.append("motion") or "started"
+    def start_immediately():
+        # Deterministically simulate a worker running before start() returns.
+        assert result.motion_enabled
+    monkeypatch.setattr(result, "start", start_immediately)
+    result.configure(SimpleNamespace(onvif_events_enabled=True, motion_recording_enabled=True))
+
+
+def test_disabling_events_does_not_hide_initialized_history(settings, account, monkeypatch):
+    result, client = service(settings, account, monkeypatch)
+    result._cycle()
+    previous = result.status()["items"]
+    result.configure(SimpleNamespace(onvif_events_enabled=False, motion_recording_enabled=False))
+    assert result.status()["items"] == previous
+    assert result.status()["subscription"] == "not_configured"
+    assert not result.status()["motion_recording"]["listening"]
+
+
+def test_legacy_history_migrates_without_losing_events(settings, account, monkeypatch):
+    import sqlite3
+    path = settings.database.with_name("console.events.sqlite3")
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE events(id TEXT PRIMARY KEY,kind TEXT,state TEXT,topic TEXT,received_at REAL,device_at TEXT)")
+        db.execute("CREATE UNIQUE INDEX events_dedup ON events(topic,device_at,state) WHERE device_at IS NOT NULL")
+        db.execute("INSERT INTO events VALUES ('legacy','motion','active','topic',123,'2026-01-01T00:00:00Z')")
+    result, _ = service(settings, account, monkeypatch)
+    assert result.status()["items"][0]["id"] == "legacy"
+    with result.db() as db:
+        assert "subscription_id" in {row[1] for row in db.execute("PRAGMA table_info(events)")}
+        assert "events_dedup" not in {row[1] for row in db.execute("PRAGMA index_list(events)")}
+    result.stop()
+
+
 def test_motion_edges_not_history_duplicates_or_initialization(settings, account, monkeypatch):
     settings.motion_recording_enabled = True
     events, client = service(settings, account, monkeypatch)
@@ -387,3 +465,71 @@ def test_motion_default_off(settings, account, monkeypatch):
     assert calls == []
     assert not events.status()['motion_recording']['enabled']
     events.stop()
+
+
+def test_automatic_initialization_retry_recovers_storage_without_new_settings(settings, account, monkeypatch, tmp_path):
+    result = Events(settings, account, FakeClient())
+    target = tmp_path / "unrelated"
+    target.write_text("keep")
+    result.path.symlink_to(target)
+    monkeypatch.setattr(result, "_run", lambda: result.wake.wait(2))
+    result.start()
+    assert result.thread is None and result.state == "unavailable"
+    assert target.read_text() == "keep"
+    result.path.unlink()
+    try:
+        result.retry_start()
+        worker = result.thread
+        assert worker is not None and worker.is_alive()
+        assert result.initialized
+        result.retry_start()
+        assert result.thread is worker
+        assert result.status()["items"] == []
+    finally:
+        result.stop()
+    result.retry_start()
+    assert result.thread is None  # Explicit stop is not undone by monitoring.
+
+
+def test_initialization_retry_respects_disabled_events(settings, account, monkeypatch):
+    result = Events(settings, account, FakeClient())
+    result.configure(SimpleNamespace(onvif_events_enabled=False, motion_recording_enabled=False))
+    calls = []
+    monkeypatch.setattr(result, "start", lambda: calls.append("start"))
+    result.retry_start()
+    assert calls == []
+
+
+def test_initialization_retry_never_revives_timed_out_consumer(settings, account, monkeypatch):
+    result = Events(settings, account, FakeClient())
+    class Stuck:
+        def join(self, **kwargs):
+            pass
+        def is_alive(self):
+            return True
+    result.thread = Stuck()
+    with pytest.raises(RuntimeError):
+        result.stop()
+    monkeypatch.setattr(result, "start", lambda: pytest.fail("must not restart a cancelled consumer"))
+    result.retry_start()
+    assert result.wake.is_set()
+    assert isinstance(result.thread, Stuck)
+
+
+def test_successful_subscription_pull_resets_reconnection_backoff(settings, account, monkeypatch):
+    result = Events(settings, account, FakeClient())
+    waits = []
+    class Wake:
+        def is_set(self):
+            return False
+        def wait(self, seconds):
+            waits.append(seconds)
+            return len(waits) == 4
+    result.wake = Wake()
+    def cycle():
+        if len(waits) == 2:
+            result.pull_succeeded = True
+        raise OSError("private upstream failure")
+    monkeypatch.setattr(result, "_cycle", cycle)
+    result._run()
+    assert waits == [1, 2, 1, 2]

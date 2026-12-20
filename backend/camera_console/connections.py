@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 from .camera_config import CameraAccount, gateway_config, write_private
 from .onvif import _path
+from .router_network import RouterNetwork
 
 
 def origin(value):
@@ -182,13 +183,33 @@ class ConnectionStore:
         self.active = self.value.model_copy(deep=True)
         self.active_generation = self.generation
         self.media_source = "camera_" + self.active_generation if self.active_generation else "camera"
+        self.network = RouterNetwork(self.active.effective(settings))
+        # Public, secret-free coordination marker. A transport-only watcher must
+        # not implicitly apply a camera configuration saved pending recreation.
+        self.camera_state_path = settings.database.parent / "camera-settings-state.json"
+        self.paired = self.active.camera_mode != "live"
+        write_private(self.camera_state_path, json.dumps({"version": 1, "pending": not self.paired}) + "\n")
+
+    def refresh_pair(self):
+        # API-only restarts must not clear a pending marker while the gateway
+        # still has the previous camera generation. Media starts after API health.
+        with self.lock:
+            if not self.paired and self.gateway_ready():
+                write_private(self.camera_state_path, json.dumps({"version": 1,
+                              "pending": self.value.camera_key() != self.active.camera_key()}) + "\n")
+                self.paired = True
+        return self.paired
+
 
     def payload(self):
-        return {"values": self.value.public(), "revision": self.revision,
+        payload = {"values": self.value.public(), "revision": self.revision,
                 "router_password_set": bool(self.value.router_password.get_secret_value()),
                 "camera_password_set": bool(self.value.camera_password.get_secret_value()),
                 "restart_required": (self.value.camera_key() != self.active.camera_key()
                                      or (bool(self.active_generation) and not self.gateway_ready()))}
+        if self.network.hostname:
+            payload["router_transport"] = {"hostname": self.network.hostname, "router_url": self.network.router_url}
+        return payload
 
     def resolve(self, update):
         values = {key: getattr(update, key) for key in ConnectionValues.model_fields}
@@ -211,11 +232,21 @@ class ConnectionStore:
             generation = self.active_generation
         elif value.camera_key() != self.value.camera_key():
             generation = secrets.token_hex(16)
+        # Publish BEFORE saving private settings. The watcher checks again after
+        # stopping API/media, closing the save-versus-recreation race.
+        pending = value.camera_key() != self.active.camera_key()
+        was_pending = self.value.camera_key() != self.active.camera_key()
+        write_private(self.camera_state_path, json.dumps({"version": 1,
+                      "pending": pending or was_pending or not self.paired}) + "\n")
         write_private(self.path, json.dumps({"version": 1, "revision": self.revision + 1,
                                            "generation": generation, "values": value.private()}, ensure_ascii=True) + "\n")
         self.value = value
         self.generation = generation
         self.revision += 1
+        if was_pending and not pending and self.paired:
+            # Clear only AFTER the rollback is durable. A failed private write
+            # must never leave a false marker over still-pending credentials.
+            write_private(self.camera_state_path, '{"version":1,"pending":false}\n')
 
     def gateway_ready(self):
         # A generation-bound name prevents API-only recreation from silently
@@ -235,4 +266,4 @@ class ConnectionStore:
 
     def prepare_gateway(self):
         # A dedicated read-only media mount exposes only this file, not console data.
-        write_private(self.gateway_path, gateway_config(self.active.account(), stream_name=self.media_source))
+        write_private(self.gateway_path, gateway_config(self.network.account(self.active.account()), stream_name=self.media_source))

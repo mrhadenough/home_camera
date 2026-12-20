@@ -332,14 +332,14 @@ describe('Camera console', () => {
     overrides['/api/camera'] = () => response({}, 502)
     await user.click(screen.getByRole('button', { name: 'Refresh camera' }))
     await screen.findByRole('button', { name: 'Retry camera' })
-    expect(MockSocket.instances[0].close).toHaveBeenCalledOnce()
+    expect(MockSocket.instances[0].close).not.toHaveBeenCalled()
     expect(screen.getByRole('button', { name: 'Stop' })).toBeEnabled()
     await user.click(screen.getByRole('button', { name: 'Pan & tilt controls' }))
     expect(screen.getByRole('button', { name: 'Pan left' })).toBeDisabled()
     overrides['/api/camera'] = () => response(liveCamera)
     await user.click(screen.getByRole('button', { name: 'Retry camera' }))
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Retry camera' })).not.toBeInTheDocument())
-    expect(MockSocket.instances).toHaveLength(2)
+    expect(MockSocket.instances).toHaveLength(1)
     expect(screen.getByRole('button', { name: 'Pan left' })).toBeDisabled()
     expect(screen.getByRole('combobox', { name: 'Step duration' })).toHaveValue('100')
     expect(fetchMock.mock.calls.filter(([url]) => url === '/api/ptz')).toHaveLength(1)
@@ -355,7 +355,7 @@ describe('Camera console', () => {
   })
 
 
-  it.each([true, false])('recovers unavailable PTZ automatically (recovery succeeds: %s) without moving or polling forever', async succeeds => {
+  it.each([true, false])('monitors PTZ and continues slow recovery (recovery succeeds: %s) without moving', async succeeds => {
     mockStreamingBrowser()
     const unavailable = { ...liveCamera, capabilities: liveCamera.capabilities.map(c => c.id === 'ptz' ? { ...c, state: 'temporarily_unavailable' } : c) }
     let calls = 0
@@ -366,16 +366,16 @@ describe('Camera console', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(0) })
       fireEvent.click(screen.getByRole('button', { name: 'Pan & tilt controls' }))
       expect(screen.getByRole('button', { name: 'Pan left' })).toBeDisabled()
-      for (const delay of [2500, 5000, 10000, 60000]) {
+      for (const delay of [2500, 5000, 10000, 30000, 30000]) {
         await act(async () => { await vi.advanceTimersByTimeAsync(delay) })
       }
       expect(screen.getByRole('button', { name: 'Pan left' }).hasAttribute('disabled')).toBe(!succeeds)
-      expect(calls).toBe(succeeds ? 2 : 4)
+      expect(calls).toBe(succeeds ? 4 : 6)
       expect(fetchMock.mock.calls.some(([url]) => url === '/api/ptz')).toBe(false)
     } finally { vi.useRealTimers() }
   })
 
-  it('continues bounded discovery recovery after a failed HTTP retry', async () => {
+  it('continues discovery recovery after a failed HTTP retry, then monitors health', async () => {
     mockStreamingBrowser()
     let calls = 0
     overrides['/api/camera'] = () => {
@@ -393,8 +393,9 @@ describe('Camera console', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
       expect(screen.getByRole('button', { name: 'Pan & tilt controls' })).toHaveAttribute('aria-expanded', 'true')
       expect(screen.getByRole('button', { name: 'Pan left' })).toBeEnabled()
-      await act(async () => { await vi.advanceTimersByTimeAsync(60000) })
-      expect(calls).toBe(3)
+      await act(async () => { await vi.advanceTimersByTimeAsync(30000) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(30000) })
+      expect(calls).toBe(5)
       expect(fetchMock.mock.calls.some(([url]) => url === '/api/ptz')).toBe(false)
     } finally { vi.useRealTimers() }
   })
@@ -410,6 +411,44 @@ describe('Camera console', () => {
       view.unmount()
       await act(async () => { await vi.advanceTimersByTimeAsync(60000) })
       expect(fetchMock.mock.calls.filter(([url]) => url === '/api/camera')).toHaveLength(1)
+    } finally { vi.useRealTimers() }
+  })
+
+  it.each(['http', 'network'])('recovers even when the first camera request fails (%s), without replaying commands', async failure => {
+    mockStreamingBrowser()
+    let calls = 0
+    overrides['/api/camera'] = () => {
+      if (++calls > 1) return response(liveCamera)
+      if (failure === 'network') throw new TypeError('offline')
+      return response({}, 502)
+    }
+    vi.useFakeTimers()
+    try {
+      render(<App />)
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      expect(screen.getByRole('button', { name: 'Retry camera' })).toBeVisible()
+      await act(async () => { await vi.advanceTimersByTimeAsync(2500) })
+      expect(screen.queryByRole('button', { name: 'Retry camera' })).not.toBeInTheDocument()
+      expect(MockSocket.instances).toHaveLength(1)
+      expect(calls).toBe(2)
+      expect(fetchMock.mock.calls.some(([url]) => url === '/api/ptz')).toBe(false)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('suspends camera monitoring while hidden and resumes on visibility', async () => {
+    mockStreamingBrowser()
+    overrides['/api/camera'] = () => response(liveCamera)
+    vi.useFakeTimers()
+    try {
+      render(<App />)
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+      await act(async () => { await vi.advanceTimersByTimeAsync(60000) })
+      expect(fetchMock.mock.calls.filter(([url]) => url === '/api/camera')).toHaveLength(1)
+      hidden.mockReturnValue(false)
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+      expect(fetchMock.mock.calls.filter(([url]) => url === '/api/camera')).toHaveLength(2)
+      hidden.mockRestore()
     } finally { vi.useRealTimers() }
   })
 

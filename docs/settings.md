@@ -12,9 +12,31 @@ Replacement credentials are verified with read-only router requests before savin
 or discarding the working client. An unreachable router or failed login rejects
 the replacement; existing restoration plans and credentials remain in place.
 
+**Open router firewall** opens the configured router transport's `/firewall` page
+in a separate browser tab. When the dynamic watcher is enabled, this uses its
+hostname rather than the old saved numeric origin; otherwise it uses the last
+successfully loaded/saved origin. It never uses unsaved form edits or includes
+credentials. Your browser needs direct LAN/VPN access; the router may require
+its own login. External edits can cause managed-policy drift; this link does
+not proxy the router or relax firewall checks.
+
 `dns-sd -L esp32-nat-router _http._tcp` advertising port 80 corresponds to
 `http://esp32-nat-router.local`. Prefer the router's **reserved LAN IPv4 address**
 in Docker: host mDNS discovery does not mean containers can resolve `.local`.
+For DHCP changes, use the [host-side dynamic router watcher](dynamic-router.md).
+It refreshes matching API/media hostname mappings together and shows current
+observations in Settings, without changing saved credentials or firewall identity.
+A bare `.local` URL alone is not sufficient inside Docker.
+
+With monitoring enabled, the read-only **Router URL** field displays the hostname
+transport (for example `http://esp32-nat-router.local`). The old numeric URL is
+kept under **Saved firewall restoration identity**, not presented as the current
+address or replaced in saved configuration. This preserves existing locks,
+snapshots and restoration plans; the discovery panel shows the actual active and
+observed IPs and freshness. If monitoring is not enabled, Settings explicitly
+warns that the field is only a saved literal destination, not an mDNS observation,
+and shows the one-time deployment-host enable command.
+
 The camera IPv4 field is the camera's address behind the NAT router, not the
 router uplink address. Saving connections never grants camera Internet access;
 use the separate acknowledged firewall controls. Before changing/disabling the

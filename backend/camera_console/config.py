@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .router_network import mdns_hostname, private_ipv4
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -17,6 +19,10 @@ class Settings:
     allow_insecure_http: bool = False
     router_url: str = ""
     camera_ipv4: str = ""
+    # Explicit trusted-name routing supplied by the deployment-host watcher.
+    # The saved router URL remains the durable firewall identity.
+    router_hostname: str = ""
+    router_resolved_ipv4: str = ""
     router_password_file: Path | None = None
     camera_mode: str = "demo"
     camera_account_file: Path | None = None
@@ -85,6 +91,11 @@ class Settings:
             ipaddress.IPv4Address(self.camera_ipv4)
         if self.camera_mode not in {"demo", "live"}:
             raise ValueError("CAMERA_MODE must be demo or live")
+        if bool(self.router_hostname) != bool(self.router_resolved_ipv4):
+            raise ValueError("Set both ROUTER_MDNS_HOSTNAME and ROUTER_MDNS_IPV4 through the host watcher")
+        if self.router_hostname:
+            object.__setattr__(self, "router_hostname", mdns_hostname(self.router_hostname))
+            object.__setattr__(self, "router_resolved_ipv4", private_ipv4(self.router_resolved_ipv4))
         if self.camera_mode == "live" and self.camera_account_file is None:
             raise ValueError("Live mode requires CAMERA_ACCOUNT_FILE; run the local camera setup")
         gateway = urlsplit(self.media_gateway_url)
@@ -134,6 +145,8 @@ class Settings:
             disable_auth=os.getenv("APP_DISABLE_AUTH", "0") == "1",
             router_url=os.getenv("ESP32_ROUTER_URL", ""),
             camera_ipv4=os.getenv("CAMERA_IPV4", ""),
+            router_hostname=os.getenv("ROUTER_MDNS_HOSTNAME", ""),
+            router_resolved_ipv4=os.getenv("ROUTER_MDNS_IPV4", ""),
             router_password_file=Path(value) if (value := os.getenv("ESP32_ROUTER_PASSWORD_FILE")) else None,
             camera_mode=os.getenv("CAMERA_MODE", "demo"),
             camera_account_file=Path(value) if (value := os.getenv("CAMERA_ACCOUNT_FILE")) else None,

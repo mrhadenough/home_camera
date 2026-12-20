@@ -20,12 +20,18 @@ class CameraFirewall:
         self.stop_event = threading.Event()
         self.worker = None
         self.restore_failed = False
+        self.last_health = None
+        self.health_checked_at = None
         if not self.configured:
             return
         if password is None and settings.router_password_file:
             password = settings.router_password_file.read_text().rstrip("\r\n")
         password = password or None
-        router = Router(settings.router_url, password=password, timeout=2)
+        route = {"connect_host": settings.router_hostname} if settings.router_hostname else {}
+        router = Router(settings.router_url, password=password, timeout=2, **route)
+        if settings.router_hostname:
+            from .router_network import RouterNetwork
+            router.network_ready = RouterNetwork(settings).ready
         key = hashlib.sha256((router.base + "|" + settings.camera_ipv4).encode()).hexdigest()[:16]
         directory = settings.database.parent / "firewall"
         router_key = hashlib.sha256(router.base.encode()).hexdigest()[:16]
@@ -157,9 +163,26 @@ class CameraFirewall:
         self.worker = threading.Thread(target=self.run, name="camera-firewall-restore", daemon=True)
         self.worker.start()
 
+    def monitor(self):
+        """Observe policy even with no browser open; never repair unknown ACL drift."""
+        status = self.status()
+        health = (status["access"], status["mode"])
+        if health != self.last_health:
+            if status["access"] == "unknown":
+                log.warning("Camera firewall health is unknown; inspect router connectivity and policy. Monitoring will retry without rewriting ACLs.")
+            elif self.last_health is not None:
+                log.info("Camera firewall policy is observable again (access=%s, mode=%s).", *health)
+        self.last_health = health
+        self.health_checked_at = time.time()
+        return status
+
     def run(self):
+        next_check = 0
         while not self.stop_event.wait(2):
             self.reconcile()
+            if time.monotonic() >= next_check:
+                self.monitor()
+                next_check = time.monotonic() + 10
 
     def stop(self):
         if self.worker is not None:

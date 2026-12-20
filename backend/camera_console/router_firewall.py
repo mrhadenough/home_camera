@@ -20,6 +20,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from .router_network import named_url
+
 
 class FirewallError(Exception):
     """An unsafe, unsupported, or unsuccessful operation."""
@@ -104,8 +106,11 @@ class SameOriginRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class Router:
-    def __init__(self, base, password=None, timeout=10):
+    def __init__(self, base, password=None, timeout=10, *, connect_host=None):
         self.base = normalize_router(base)
+        # Keep base as the saved policy/lock identity. An explicitly authorized
+        # name changes only the transport and cookies are fresh on each recreation.
+        self.transport_base = named_url(self.base, connect_host) if connect_host else self.base
         self.password = password
         self.timeout = timeout
         self.opener = urllib.request.build_opener(
@@ -115,11 +120,14 @@ class Router:
         )
 
     def request(self, path, *, query=None, form=None):
+        ready = getattr(self, "network_ready", None)
+        if ready is not None and not ready():
+            raise FirewallError('Named router transport is not current; no request sent.')
         if query:
             path += '?' + urllib.parse.urlencode(query)
         body = urllib.parse.urlencode(form).encode() if form is not None else None
-        req = urllib.request.Request(self.base + path, data=body, headers={
-            'Referer': self.base + '/', 'Cache-Control': 'no-cache',
+        req = urllib.request.Request(self.transport_base + path, data=body, headers={
+            'Referer': self.transport_base + '/', 'Cache-Control': 'no-cache',
         })
         try:
             with self.opener.open(req, timeout=self.timeout) as response:

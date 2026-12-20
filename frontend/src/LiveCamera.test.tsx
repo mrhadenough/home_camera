@@ -1,8 +1,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import LiveCamera from './LiveCamera'
-import { camera, disabledRecordingStatus, liveCamera, response, session } from './test-fixtures'
+import { camera, disabledRecordingStatus, liveCamera, recordingStatus, response, session } from './test-fixtures'
 import { giveVideoFrames, MockMediaSource, MockSocket, mockStreamingBrowser } from './live-test-fixtures'
 import type { Camera } from './api'
 
@@ -440,5 +440,225 @@ describe('live camera view', () => {
     expect(zoom).toHaveValue('1')
     expect(zoom).toBeDisabled()
     expect(video).toHaveClass('zoom-1')
+  })
+})
+
+
+describe('bounded read-only video recovery', () => {
+  beforeEach(() => { vi.useFakeTimers() })
+  afterEach(() => { vi.useRealTimers() })
+  const advance = (ms: number) => act(() => { vi.advanceTimersByTime(ms) })
+  function network(online: boolean) {
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(online)
+    fireEvent(window, new Event(online ? 'online' : 'offline'))
+  }
+  function visibility(hidden: boolean) {
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(hidden)
+    fireEvent(document, new Event('visibilitychange'))
+  }
+  function fail() { act(() => MockSocket.instances.at(-1)!.onclose?.({ code: 1006 })) }
+
+  it('recovers a post-playing stall automatically, muted, without camera actions or diagnostic refreshes', () => {
+    const { refresh } = open(); negotiate()
+    const video = playFrames()
+    fireEvent.click(screen.getByRole('button', { name: 'Unmute' }))
+    expect(video.muted).toBe(false)
+    const old = MockSocket.instances[0]
+    const lateMessage = old.onmessage!
+    fireEvent.stalled(video)
+    advance(15000)
+    expect(screen.getByRole('status')).toHaveTextContent('Offline')
+    advance(999)
+    expect(MockSocket.instances).toHaveLength(1)
+    advance(1)
+    expect(MockSocket.instances).toHaveLength(2)
+    expect(old.close).toHaveBeenCalledOnce()
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:test-1')
+    expect(video.muted).toBe(true)
+    expect(screen.getByRole('status')).toHaveTextContent('Connecting')
+    act(() => lateMessage({ data: JSON.stringify({ type: 'error', value: 'stale' }) }))
+    negotiate(); playFrames()
+    expect(screen.getByRole('status')).toHaveTextContent(/^Live$/)
+    expect(screen.getByRole('button', { name: 'Unmute' })).toHaveAttribute('aria-pressed', 'false')
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(refresh).not.toHaveBeenCalled()
+  })
+
+  it('uses fast retries then keeps recovering slowly without browser events resetting the rate', () => {
+    open()
+    for (const [index, delay] of [1000, 2000, 4000].entries()) {
+      fail()
+      advance(delay - 1)
+      network(true); visibility(false); network(true)
+      expect(MockSocket.instances).toHaveLength(index + 1)
+      advance(1)
+      expect(MockSocket.instances).toHaveLength(index + 2)
+    }
+    fail()
+    for (let i = 0; i < 5; i++) { network(true); visibility(false); network(true) }
+    advance(29999)
+    expect(MockSocket.instances).toHaveLength(4)
+    advance(1)
+    expect(MockSocket.instances).toHaveLength(5)
+    fail(); advance(29999)
+    expect(MockSocket.instances).toHaveLength(5)
+    advance(1)
+    expect(MockSocket.instances).toHaveLength(6)
+    fireEvent.click(screen.getByRole('button', { name: 'More controls' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect video' }))
+    expect(MockSocket.instances).toHaveLength(7)
+    fail(); advance(1000)
+    expect(MockSocket.instances).toHaveLength(8)
+  })
+
+  it('does not replenish fast retries for briefly playing connections', () => {
+    open()
+    for (const delay of [1000, 2000, 4000]) {
+      negotiate(); playFrames()
+      fail(); advance(delay)
+    }
+    negotiate(); playFrames()
+    fail(); advance(29999)
+    expect(MockSocket.instances).toHaveLength(4)
+    advance(1)
+    expect(MockSocket.instances).toHaveLength(5)
+    negotiate(); playFrames()
+    expect(screen.getByRole('status')).toHaveTextContent(/^Live$/)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('replenishes recovery only after 30 seconds of sustained visible playback', () => {
+    open()
+    for (const delay of [1000, 2000, 4000]) { fail(); advance(delay) }
+    negotiate(); playFrames()
+    advance(30000)
+    fail(); advance(999)
+    expect(MockSocket.instances).toHaveLength(4)
+    advance(1)
+    expect(MockSocket.instances).toHaveLength(5)
+  })
+
+  it('recovers browser-imposed hidden-tab pause without treating it as deliberate user pause', () => {
+    open(); negotiate()
+    const video = playFrames()
+    visibility(true)
+    video.pause(); fireEvent.pause(video)
+    advance(15000)
+    expect(MockSocket.instances).toHaveLength(1)
+    expect(screen.getByRole('status')).toHaveTextContent('Offline')
+    visibility(false); advance(1000)
+    expect(MockSocket.instances).toHaveLength(2)
+    expect(video.muted).toBe(true)
+  })
+
+
+  it('suspends pending retries while hidden, then retries once on return without replacing a healthy stream', () => {
+    open(); negotiate(); playFrames()
+    visibility(true); advance(60000); visibility(false)
+    expect(MockSocket.instances).toHaveLength(1)
+    fail(); advance(500); visibility(true); advance(60000)
+    network(true)
+    expect(MockSocket.instances).toHaveLength(1)
+    expect(vi.getTimerCount()).toBe(0)
+    visibility(false); advance(999)
+    expect(MockSocket.instances).toHaveLength(1)
+    advance(1)
+    expect(MockSocket.instances).toHaveLength(2)
+  })
+
+  it('closes the old video on browser offline and defers retries until both online and visible', () => {
+    open(); negotiate()
+    const video = playFrames()
+    fireEvent.click(screen.getByRole('button', { name: 'Unmute' }))
+    network(false)
+    expect(MockSocket.instances[0].close).toHaveBeenCalledOnce()
+    expect(screen.getByRole('status')).toHaveTextContent('Offline')
+    advance(60000); visibility(true); network(true); advance(60000)
+    expect(MockSocket.instances).toHaveLength(1)
+    visibility(false); advance(1000)
+    expect(MockSocket.instances).toHaveLength(2)
+    expect(video.muted).toBe(true)
+  })
+
+  it.each(['hidden', 'offline'])('defers even the initial socket while %s', reason => {
+    if (reason === 'hidden') visibility(true)
+    else network(false)
+    open(); advance(60000)
+    expect(MockSocket.instances).toHaveLength(0)
+    if (reason === 'hidden') visibility(false)
+    else network(true)
+    expect(MockSocket.instances).toHaveLength(1)
+  })
+
+  it('does not override a deliberate pause on data, browser restore, or transport failure; manual retry remains', () => {
+    open(); negotiate()
+    const video = playFrames()
+    video.pause(); fireEvent.pause(video)
+    visibility(true); visibility(false); network(true)
+    MockMediaSource.instances[0].source.endTime = 10
+    act(() => { MockSocket.instances[0].message(new ArrayBuffer(16)); MockMediaSource.instances[0].source.complete() })
+    advance(60000)
+    expect(video.paused).toBe(true)
+    expect(video.play).not.toHaveBeenCalled()
+    fail(); network(false); network(true); visibility(true); visibility(false); advance(60000)
+    expect(MockSocket.instances).toHaveLength(1)
+    expect(vi.getTimerCount()).toBe(0)
+    fireEvent.click(screen.getByRole('button', { name: 'More controls' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect video' }))
+    expect(MockSocket.instances).toHaveLength(2)
+  })
+
+  it.each([4401, 4403, 'unsupported'] as const)('never reconnects terminal state %s, including after an automatic attempt', reason => {
+    const { expired } = open()
+    fail(); advance(1000)
+    if (reason === 'unsupported') act(() => MockSocket.instances[1].negotiate('video/mp4; codecs="hvc1.test"'))
+    else act(() => MockSocket.instances[1].onclose?.({ code: reason }))
+    network(false); network(true); visibility(true); visibility(false); advance(60000)
+    expect(MockSocket.instances).toHaveLength(2)
+    expect(expired).toHaveBeenCalledTimes(reason === 4401 ? 1 : 0)
+    expect(vi.getTimerCount()).toBe(0)
+    fireEvent.click(screen.getByRole('button', { name: 'More controls' }))
+    expect(screen.getByRole('button', { name: 'Reconnect video' })).toBeDisabled()
+  })
+
+  it('never retries an unsupported browser on restore events', () => {
+    MockMediaSource.isTypeSupported.mockReturnValue(false)
+    open(); network(false); network(true); visibility(true); visibility(false); advance(60000)
+    expect(MockSocket.instances).toHaveLength(0)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it.each(['retry', 'stall'])('cleans up a pending %s and browser listeners on unmount', pending => {
+    const { unmount } = open()
+    if (pending === 'retry') fail()
+    else { negotiate(); fireEvent.waiting(playFrames()) }
+    advance(0) // Flush React's zero-delay act bookkeeping before counting recovery timers.
+    expect(vi.getTimerCount()).toBe(1)
+    unmount()
+    network(false); network(true); visibility(true); visibility(false); advance(60000)
+    expect(MockSocket.instances).toHaveLength(1)
+    expect(MockSocket.instances[0].close).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('leaves pending PTZ and recording actions mounted and locked, never replaying either during recovery', async () => {
+    const requests = vi.fn<typeof fetch>((_url, init) => init?.method === 'POST' ? new Promise(() => {}) : Promise.resolve(response(recordingStatus)))
+    vi.stubGlobal('fetch', requests)
+    const { refresh } = open()
+    await act(async () => {})
+    fireEvent.click(screen.getByRole('button', { name: 'Pan & tilt controls' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Pan left' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Recording controls' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Start recording' }))
+    expect(requests).toHaveBeenCalledTimes(3) // One status GET and two explicit action POSTs.
+    for (const delay of [1000, 2000, 4000]) { fail(); advance(delay) }
+    network(false); network(true); visibility(true); visibility(false)
+    expect(requests).toHaveBeenCalledTimes(3)
+    expect(refresh).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Start recording' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Refresh recording status' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Pan & tilt controls' }))
+    expect(screen.getByRole('button', { name: 'Pan right' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeEnabled()
   })
 })

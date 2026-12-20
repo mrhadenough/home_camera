@@ -405,3 +405,57 @@ def test_failed_early_restart_restore_retries_before_original_deadline(rig):
     assert router.policy == router.original
     assert restarted.status()["access"] == "blocked"
     assert restarted.restore_failed is False
+
+
+def test_automatic_health_monitor_observes_outage_drift_and_recovery_without_acl_writes(rig, caplog):
+    _, router, service, clock = rig
+    assert service.monitor()["access"] == "blocked"
+    assert service.health_checked_at == clock[0]
+    router.fail_reads = True
+    with caplog.at_level("INFO"):
+        assert service.monitor()["access"] == "unknown"
+        assert service.monitor()["access"] == "unknown"
+        assert caplog.text.count("health is unknown") == 1
+        router.fail_reads = False
+        assert service.monitor()["access"] == "blocked"
+        assert "observable again" in caplog.text
+    router.policy[2].clear()
+    assert service.monitor()["access"] == "unknown"
+    assert router.mutations == []
+    assert not service.plan.path.exists()
+    assert not service.snapshot.path.exists()
+    assert "private router credentials" not in caplog.text
+
+
+def test_automatic_health_monitor_preserves_existing_restoration_plan(rig):
+    _, router, service, clock = rig
+    service.change("allow_temporary", 30)
+    plan, snapshot = service.plan.path.read_bytes(), service.snapshot.path.read_bytes()
+    router.fail_reads = True
+    clock[0] += 31
+    service.reconcile()
+    assert service.monitor()["access"] == "unknown"
+    assert service.plan.path.read_bytes() == plan
+    assert service.snapshot.path.read_bytes() == snapshot
+    router.fail_reads = False
+    service.reconcile()
+    assert service.monitor()["access"] == "blocked"
+    assert router.policy == router.original
+
+
+def test_worker_checks_health_periodically_without_delaying_restoration_loop(rig, monkeypatch):
+    _, _, service, _ = rig
+    ticks = iter(range(0, 27, 2))
+    now = [0]
+    def wait(seconds):
+        assert seconds == 2
+        now[0] = next(ticks)
+        return now[0] >= 26
+    monkeypatch.setattr(service.stop_event, "wait", wait)
+    monkeypatch.setattr("camera_console.firewall.time.monotonic", lambda: now[0])
+    restored, checked = [], []
+    monkeypatch.setattr(service, "reconcile", lambda: restored.append(now[0]))
+    monkeypatch.setattr(service, "monitor", lambda: checked.append(now[0]))
+    service.run()
+    assert restored == list(range(0, 26, 2))
+    assert checked == [0, 10, 20]

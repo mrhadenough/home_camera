@@ -24,6 +24,7 @@ export type CameraEvent = {
 export type Events = {
   items: CameraEvent[]; subscription: 'not_configured' | 'connecting' | 'subscribed' | 'unavailable'
   message?: string; last_event_at?: number | null
+  motion_recording?: { enabled: boolean; listening: boolean; last_result: 'started' | 'busy' | 'disabled' | 'unavailable' | null }
 }
 export type System = {
   mode: 'demo' | 'live'; camera_configured: boolean; recording_armed: boolean
@@ -44,6 +45,7 @@ export type ConnectionValues = {
 export type ConnectionSettings = {
   values: ConnectionValues; router_password_set: boolean; camera_password_set: boolean
   revision: number; restart_required: boolean
+  router_transport?: { hostname: string; router_url: string }
 }
 // Flat PUT body: null preserves a secret; an explicit empty string clears it.
 export type ConnectionUpdate = ConnectionValues & { router_password: string | null; camera_password: string | null }
@@ -108,7 +110,10 @@ const eventCheck: Check<CameraEvent> = (v): v is CameraEvent => object(v) && rec
 const eventsCheck: Check<Events> = (v): v is Events => object(v) && Array.isArray(v.items) && v.items.every(eventCheck) &&
   new Set(v.items.map(item => item.id)).size === v.items.length &&
   ['not_configured', 'connecting', 'subscribed', 'unavailable'].includes(v.subscription as string) &&
-  (v.message === undefined || typeof v.message === 'string') && (v.last_event_at === undefined || v.last_event_at === null || timestamp(v.last_event_at))
+  (v.message === undefined || typeof v.message === 'string') && (v.last_event_at === undefined || v.last_event_at === null || timestamp(v.last_event_at)) &&
+  (v.motion_recording === undefined || (object(v.motion_recording) && typeof v.motion_recording.enabled === 'boolean' &&
+    typeof v.motion_recording.listening === 'boolean' && (!v.motion_recording.listening || (v.motion_recording.enabled && v.subscription === 'subscribed')) &&
+    (v.motion_recording.last_result === null || ['started', 'busy', 'disabled', 'unavailable'].includes(v.motion_recording.last_result as string))))
 const systemCheck: Check<System> = (v): v is System => object(v) && (v.mode === 'demo' || v.mode === 'live') && v.camera_configured === (v.mode === 'live') && typeof v.recording_armed === 'boolean' && (v.mode === 'live' || v.recording_armed === false) && object(v.storage) && typeof v.storage.configured === 'boolean' && typeof v.version === 'string'
 const featureValuesCheck: Check<FeatureValues> = (v): v is FeatureValues => object(v) &&
   ['recording_enabled', 'onvif_events_enabled', 'motion_recording_enabled'].every(k => typeof v[k] === 'boolean') &&
@@ -127,7 +132,9 @@ const connectionFieldsCheck = (v: Record<string, unknown>) =>
   ['router_url', 'camera_ipv4', 'rtsp_url', 'onvif_url', 'camera_username', 'onvif_events_origin'].every(key => typeof v[key] === 'string') &&
   (v.camera_mode === 'demo' || v.camera_mode === 'live') && typeof v.transcode_audio === 'boolean'
 const connectionSettingsCheck: Check<ConnectionSettings> = (v): v is ConnectionSettings =>
-  object(v) && exactKeys(v, ['values', 'router_password_set', 'camera_password_set', 'revision', 'restart_required']) &&
+  object(v) && exactKeys(v, ['values', 'router_password_set', 'camera_password_set', 'revision', 'restart_required', ...(v.router_transport === undefined ? [] : ['router_transport'])]) &&
+  (v.router_transport === undefined || (object(v.router_transport) && exactKeys(v.router_transport, ['hostname', 'router_url']) &&
+    typeof v.router_transport.hostname === 'string' && /^[a-z0-9][a-z0-9-]*\.local$/.test(v.router_transport.hostname) && typeof v.router_transport.router_url === 'string')) &&
   object(v.values) && exactKeys(v.values, connectionValueKeys) && connectionFieldsCheck(v.values) &&
   typeof v.router_password_set === 'boolean' && typeof v.camera_password_set === 'boolean' &&
   bytes(v.revision) && typeof v.restart_required === 'boolean'

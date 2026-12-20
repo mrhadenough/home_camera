@@ -52,6 +52,7 @@ class MediaRelay:
         self.connector = connector or connect
         self.slots = asyncio.BoundedSemaphore(4)
         self.session_interval = 1.0
+        self.network_ready = lambda: True
 
     def set_source(self, name):
         # Only a server-generated generation alias, never a browser-selected source.
@@ -66,6 +67,8 @@ class MediaRelay:
             await asyncio.sleep(self.session_interval)
             if await asyncio.to_thread(self.sessions.csrf, token) is None:
                 raise SessionEnded
+            if not await asyncio.to_thread(self.network_ready):
+                raise MediaUnavailable
 
     async def transfer(self, socket):
         opened = False
@@ -82,6 +85,8 @@ class MediaRelay:
             if (not requested or len(requested) > len(CODECS) or not set(requested) <= CODECS
                     or not any(codec.startswith("avc1.") for codec in requested)):
                 raise ValueError
+            if not await asyncio.to_thread(self.network_ready):
+                raise MediaUnavailable
             async with self.connector(self.upstream, proxy=None, open_timeout=3, close_timeout=1,
                                       max_size=4 * 1024 * 1024, max_queue=2, compression=None,
                                       logger=quiet_logger) as upstream:
@@ -147,6 +152,9 @@ class MediaRelay:
             return
         if self.camera is None:
             await close_socket(socket, 4404, "No camera stream is configured.")
+            return
+        if not await asyncio.to_thread(self.network_ready):
+            await close_socket(socket, 1013, "Named router transport is not current.")
             return
         if self.slots.locked():
             await close_socket(socket, 1013, "Viewer limit reached. Close another live player and retry.")

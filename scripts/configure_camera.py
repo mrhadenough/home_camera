@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
 from camera_console.camera_config import CameraAccount, gateway_config, write_private  # noqa: E402
-from camera_console.discovery import DiscoveryError, discover_camera, port_reachable, probe_rtsp  # noqa: E402
+from camera_console.discovery import DiscoveryError, discover_camera, port_reachable, probe_rtsp, scan_routers  # noqa: E402
 
 
 def set_values(text, values):
@@ -129,6 +129,12 @@ def discovered_endpoints(args, configured, parser):
               else "ONVIF TCP port unreachable; check its mapping and firewall rules.")
     else:
         print("ONVIF mapping missing: PTZ needs a separate STA TCP forward to this camera's port 2020. Disabling firewall rules does not create it.")
+    if found.events_origin:
+        print(f"ONVIF PullPoint: {found.events_origin}")
+        print("Event TCP port reachable." if port_reachable(found.events_origin)
+              else "Event TCP port unreachable; motion needs its own mapping and server-only firewall exception.")
+    else:
+        print("No TCP1024 event mapping found. Tapo motion PullPoint may need this separate mapping; do not open camera Internet access.")
     if status in {"unreachable", "unexpected_response"}:
         parser.error("Camera RTSP connectivity is not established; no configuration changed")
     return found.rtsp_url, found.onvif_url
@@ -139,11 +145,26 @@ def main():
     parser.add_argument("--router-url", help="ESP32 address (defaults to ESP32_ROUTER_URL in .env/environment)")
     parser.add_argument("--camera-ipv4", help="Select a camera behind the ESP32 (defaults to CAMERA_IPV4)")
     parser.add_argument("--discover-only", action="store_true", help="Read mappings and check reachability; no camera credentials or file writes")
+    parser.add_argument("--scan-network", metavar="CIDR", help="Read-only ESP32 candidate scan on an explicit private /24 or smaller; never copies credentials or changes settings")
     parser.add_argument("--manual", action="store_true", help="Offline manual endpoint entry instead of discovery")
     parser.add_argument("--reset-credentials", action="store_true", help="Replace an existing private Camera Account")
     parser.add_argument("--rtsp-url", help="Explicit credential-free endpoint; bypasses discovery")
     parser.add_argument("--onvif-url", help="Override ONVIF endpoint; an empty string disables PTZ")
     args = parser.parse_args()
+    if args.scan_network:
+        if args.manual or args.rtsp_url or args.onvif_url is not None or args.reset_credentials or args.router_url or args.camera_ipv4:
+            parser.error("--scan-network is a read-only candidate scan; do not combine it with endpoint or credential overrides")
+        try:
+            candidates = scan_routers(args.scan_network)
+        except DiscoveryError as exc:
+            parser.error(str(exc))
+        for candidate in candidates:
+            print(f"ESP32 candidate: {candidate['router_url']} ({candidate['access']})")
+        if not candidates:
+            print("No ESP32 HTTP candidates found. Check router power/Wi-Fi/uplink DHCP leases; camera power alone cannot restore the NAT router.")
+        print("Candidates are unverified. Confirm the router station MAC/DHCP reservation before authorizing a new destination in Settings.")
+        print("No passwords, firewall changes, configuration writes or motor commands were sent.")
+        return
     if args.discover_only and (args.manual or args.rtsp_url or args.onvif_url is not None):
         parser.error("--discover-only uses router mappings; do not combine it with manual endpoints")
     if os.getuid() == 0:

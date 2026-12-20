@@ -53,4 +53,31 @@ describe('native event history', () => {
     fetch.mockResolvedValueOnce(response({ ...data, items: [event, event] }))
     await expect(api.events()).rejects.toThrow('does not match')
   })
+
+  it('distinguishes armed but disconnected motion recording from ready storage', () => {
+    render(<EventHistory data={{ ...data, subscription: 'unavailable', motion_recording: { enabled: true, listening: false, last_result: null } }} loading={false} onRefresh={vi.fn()} />)
+    expect(screen.getByText('Motion clips: Armed, but not listening')).toBeInTheDocument()
+    expect(screen.getByText(/Previous notifications are history/)).toBeInTheDocument()
+    expect(screen.getByText('Motion · active')).toBeInTheDocument()
+    expect(screen.getByText(/No motion clip trigger/)).toBeInTheDocument()
+  })
+
+  it.each([
+    ['started', 'Clip start requested'], ['busy', 'another clip was active'],
+    ['unavailable', 'the recorder was unavailable'], ['disabled', 'recording was disabled'],
+  ] as const)('shows a safe last motion trigger result: %s', (last_result, label) => {
+    render(<EventHistory data={{ ...data, motion_recording: { enabled: true, listening: true, last_result } }} loading={false} onRefresh={vi.fn()} />)
+    expect(screen.getByText('Motion clips: Listening for motion')).toBeInTheDocument()
+    expect(screen.getByText(new RegExp(label))).toBeInTheDocument()
+  })
+
+  it.each([
+    { enabled: 'true', listening: false, last_result: null },
+    { enabled: false, listening: true, last_result: null },
+    { enabled: true, listening: true, last_result: 'raw secret error' },
+  ])('rejects malformed motion recorder diagnostics', async motion_recording => {
+    vi.stubGlobal('fetch', vi.fn(async () => response({ ...data, motion_recording })))
+    await expect(api.events()).rejects.toThrow('does not match')
+  })
+
 })

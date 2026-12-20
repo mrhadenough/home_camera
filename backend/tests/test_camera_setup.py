@@ -306,3 +306,28 @@ def test_legacy_provisioning_refuses_to_silently_overwrite_ui_connections(config
         configure.main()
     assert (configure.ROOT / ".env").read_text() == before
     assert not list(configure.ROOT.glob(".local/secrets/cameras/*"))
+
+
+@pytest.mark.parametrize("found", [[], [{"router_url": "http://192.168.1.47", "access": "mappings_available"}]])
+def test_lan_scan_is_read_only_even_with_private_settings_present(configure, monkeypatch, capsys, found):
+    write_private(configure.ROOT / ".local/data/console.connections.json", '{"private":"not-for-scanning"}')
+    before = {p: p.read_bytes() for p in configure.ROOT.rglob("*") if p.is_file()}
+    monkeypatch.setattr(sys, "argv", ["configure_camera.py", "--scan-network", "192.168.1.0/24"])
+    def scan(network):
+        assert network == "192.168.1.0/24"
+        return found
+    monkeypatch.setattr(configure, "scan_routers", scan)
+    monkeypatch.setattr(configure, "discover_camera", lambda *a: pytest.fail("must not authorize or send saved secrets"))
+    configure.main()
+    text = capsys.readouterr().out
+    assert "No passwords" in text and "unverified" in text
+    assert "not-for-scanning" not in text
+    assert before == {p: p.read_bytes() for p in configure.ROOT.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("extra", [["--manual"], ["--router-url", "http://other.local"], ["--reset-credentials"]])
+def test_scan_rejects_configuration_mutation_flags(configure, monkeypatch, extra):
+    monkeypatch.setattr(sys, "argv", ["configure_camera.py", "--scan-network", "192.168.1.0/24", *extra])
+    monkeypatch.setattr(configure, "scan_routers", lambda *a: pytest.fail("validate before scanning"))
+    with pytest.raises(SystemExit):
+        configure.main()

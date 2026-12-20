@@ -7,6 +7,7 @@ Discovered authorities are always rewritten onto the configured camera origin.
 from copy import deepcopy
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from functools import wraps
 import logging
 import os
 import re
@@ -169,6 +170,16 @@ def normalize(response, secrets=()):
     return events
 
 
+def serialized_lifecycle(method):
+    @wraps(method)
+    def call(self, *args, **kwargs):
+        # Separate from the history lock: joining a consumer must not hold its
+        # database/callback lock. Configure, retry and stop cannot race each other.
+        with self.lifecycle_lock:
+            return method(self, *args, **kwargs)
+    return call
+
+
 class Events:
     def __init__(self, settings, account=None, client=None, on_motion=None):
         self.configured = bool(settings.camera_mode == "live" and account and account.onvif_url)
@@ -177,6 +188,9 @@ class Events:
         self.motion_enabled = bool(getattr(settings, "motion_recording_enabled", False))
         self.last_motion_result = None
         self.motion_topics = set()
+        # Camera clocks can reset on reboot; deduplicate within a subscription,
+        # not forever against timestamps retained from a previous connection.
+        self.subscription_id = uuid.uuid4().hex
         self.path = settings.database.with_name(settings.database.stem + ".events.sqlite3")
         self.account = account
         self.client = client or (EventClient(account) if self.enabled else None)
@@ -185,6 +199,8 @@ class Events:
         self.phase = "startup"
         self.secrets = (account.username, account.password) if account else ()
         self.lock = threading.RLock()
+        self.lifecycle_lock = threading.RLock()
+        self.pull_succeeded = False
         self.wake = threading.Event()
         if self.client is not None:
             self.client.cancel = self.wake
@@ -202,6 +218,7 @@ class Events:
         finally:
             db.close()
 
+    @serialized_lifecycle
     def configure(self, preferences):
         enabled = preferences.onvif_events_enabled and self.configured
         # Never hold the recorder lock while joining its event callback thread.
@@ -223,10 +240,23 @@ class Events:
                     self.motion_topics.clear()
                     self.last_motion_result = None
                 self.enabled = True
+                # Arm before spawning so the first Changed notification is not lost.
+                self.motion_enabled = preferences.motion_recording_enabled
                 self.start()
         self.motion_enabled = preferences.motion_recording_enabled
 
 
+    @serialized_lifecycle
+    def retry_start(self):
+        """Retry initialization, but never undo an explicit or timed-out stop."""
+        if not self.enabled or self.wake.is_set():
+            return
+        if self.thread is not None and not self.thread.is_alive():
+            self.thread.join()
+            self.thread = None
+        self.start()
+
+    @serialized_lifecycle
     def start(self):
         if not self.enabled or self.thread is not None:
             return
@@ -238,6 +268,9 @@ class Events:
                 self.subscription_client = (EventClient(self.account, origin=self.subscription_origin)
                                             if self.subscription_origin else self.client)
             self.subscription_client.cancel = self.wake
+            if getattr(self, "network_ready", None) is not None:
+                self.client.network_ready = self.network_ready
+                self.subscription_client.network_ready = self.network_ready
             self.path.parent.mkdir(parents=True, exist_ok=True)
             fd = os.open(self.path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
             try:
@@ -251,7 +284,11 @@ class Events:
             with self.db() as db:
                 db.execute("CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY,kind TEXT,state TEXT,topic TEXT,received_at REAL,device_at TEXT)")
                 db.execute("CREATE INDEX IF NOT EXISTS events_received ON events(received_at)")
-                db.execute("CREATE UNIQUE INDEX IF NOT EXISTS events_dedup ON events(topic,device_at,state) WHERE device_at IS NOT NULL")
+                columns = {row[1] for row in db.execute("PRAGMA table_info(events)")}
+                if "subscription_id" not in columns:
+                    db.execute("ALTER TABLE events ADD COLUMN subscription_id TEXT NOT NULL DEFAULT ''")
+                db.execute("DROP INDEX IF EXISTS events_dedup")
+                db.execute("CREATE UNIQUE INDEX IF NOT EXISTS events_lease_dedup ON events(topic,device_at,state,subscription_id) WHERE device_at IS NOT NULL")
             self.initialized = True
             self.state = "connecting"
             self.thread = threading.Thread(target=self._run, daemon=True, name="onvif-events")
@@ -267,7 +304,10 @@ class Events:
         with self.lock, self.db() as db:
             inserted = []
             for event in events:
-                cursor = db.execute("INSERT OR IGNORE INTO events VALUES (:id,:kind,:state,:topic,:received_at,:device_at)", event)
+                cursor = db.execute("""INSERT OR IGNORE INTO events
+                    (id,kind,state,topic,received_at,device_at,subscription_id)
+                    VALUES (:id,:kind,:state,:topic,:received_at,:device_at,:subscription_id)""",
+                    {**event, "subscription_id": self.subscription_id})
                 if cursor.rowcount:
                     inserted.append(event)
             db.execute("DELETE FROM events WHERE id NOT IN (SELECT id FROM events ORDER BY received_at DESC,id DESC LIMIT 1000)")
@@ -290,19 +330,20 @@ class Events:
             return self.enabled and self.motion_enabled and self.state == "subscribed" and self.on_motion is not None
 
     def status(self):
-        if not self.enabled:
-            return {"items": [], "subscription": "not_configured",
-                    "motion_recording": {"enabled": self.motion_enabled, "listening": False,
-                                         "last_result": self.last_motion_result}}
         with self.lock:
             items = []
             if self.initialized:
                 with self.db() as db:
-                    items = [dict(row) for row in db.execute("SELECT * FROM events ORDER BY received_at DESC,id DESC LIMIT 100")]
-            return {"items": items, "subscription": self.state, "message": MESSAGES[self.state],
+                    items = [dict(row) for row in db.execute("SELECT id,kind,state,topic,received_at,device_at FROM events ORDER BY received_at DESC,id DESC LIMIT 100")]
+            if not self.enabled and not self.initialized:
+                return {"items": [], "subscription": "not_configured",
+                        "motion_recording": {"enabled": self.motion_enabled, "listening": False,
+                                             "last_result": self.last_motion_result}}
+            state = self.state if self.enabled else "not_configured"
+            return {"items": items, "subscription": state, "message": MESSAGES[state],
                     "last_event_at": items[0]["received_at"] if items else None,
                     "motion_recording": {"enabled": self.motion_enabled,
-                                         "listening": self.motion_enabled and self.state == "subscribed" and self.on_motion is not None,
+                                         "listening": self.enabled and self.motion_enabled and self.state == "subscribed" and self.on_motion is not None,
                                          "last_result": self.last_motion_result}}
 
     def _cycle(self):
@@ -335,6 +376,10 @@ class Events:
             self.phase = "lease"
             duration = lease_seconds(created)
             renew_at = time.monotonic() + duration / 2
+            # No inactive edge can be assumed across a broken subscription.
+            # Initialized messages establish state without triggering a clip.
+            self.subscription_id = uuid.uuid4().hex
+            self.motion_topics.clear()
             self.state = "subscribed"
             while not self.wake.is_set():
                 if time.monotonic() >= renew_at:
@@ -350,6 +395,7 @@ class Events:
                 result = subscription_client.request(subscription, TEV, "PullMessages", pull, parameters)
                 self.phase = "store"
                 self._save(normalize(result, self.secrets))
+                self.pull_succeeded = True
                 self.wake.wait(0.1)  # Prevent a busy loop on immediate empty replies.
         finally:
             try:
@@ -361,17 +407,21 @@ class Events:
         backoff = 1
         while not self.wake.is_set():
             try:
+                self.pull_succeeded = False
                 self.state = "connecting"
                 self._cycle()
                 backoff = 1
             except Exception:
                 # No camera XML, addresses, identifiers or raw exceptions in logs/API.
                 self.state = "unavailable"
+                if self.pull_succeeded:
+                    backoff = 1  # A recovered subscription replenishes outage backoff.
                 logger.warning("ONVIF events cycle failed during %s.", self.phase)
             if self.wake.wait(backoff):
                 break
             backoff = min(backoff * 2, 30)
 
+    @serialized_lifecycle
     def stop(self):
         self.wake.set()
         if self.thread is not None:

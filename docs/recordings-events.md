@@ -41,9 +41,9 @@ Enable **Settings → ONVIF motion events** and save only when intentionally tes
 
 One separate bounded client discovers the Events service, creates a PullPoint lease, pulls bounded batches, renews before expiry, and best-effort unsubscribes during shutdown/recovery. Failures back off from one to thirty seconds. Addresses reported by the camera are rewritten to explicitly configured origins; only validated ONVIF paths/subscription identifiers/reference parameters and the Tapo root subscription form `/event-<digits>_<digits>` are accepted. No redirect, environment proxy, entity expansion or arbitrary browser command channel is added. Device clock alignment is read-only. Event long-poll budgets do not extend motor command limits.
 
-`GET /api/events` reports subscription health independently of video connectivity and returns persisted server-received notifications. Known standard motion topics with recognized boolean data become active/inactive. Unknown topics/values stay `other`/`unknown`; generic events are never presented as person detection, object coordinates or tracking status. Duplicate notifications with the same topic, camera timestamp and state are coalesced. At most 1000 notifications are retained, and the API returns the newest 100. Without a usable camera timestamp, notifications remain individually recorded.
+`GET /api/events` reports subscription health independently of video connectivity and returns persisted server-received notifications. Known standard motion topics with recognized boolean data become active/inactive. Unknown topics/values stay `other`/`unknown`; generic events are never presented as person detection, object coordinates or tracking status. Duplicate notifications with the same topic, camera timestamp and state are coalesced **within one subscription**, not across reconnects: a rebooted camera may repeat old clock values. Existing history is migrated without deletion; the internal lease identifier is not exposed by the API. At most 1000 notifications are retained, and the API returns the newest 100. Without a usable camera timestamp, notifications remain individually recorded.
 
-History refresh is manual/on-entry. A subscribed connection does not prove that this firmware emits the expected notifications. Real subscription, three empty pulls, renewal and unsubscribe have been verified through the restricted event-port mapping; a fresh physical motion-to-clip test remains required after deployment. When disabled, the subscriber does not start or touch event storage. Existing event history remains on disk but is not exposed until re-enabled.
+History refresh is manual/on-entry. A subscribed connection does not prove that this firmware emits the expected notifications. History now also distinguishes **Motion clips: Off / Listening for motion / Armed, but not listening** and shows the last trigger outcome (start requested, busy, disabled, unavailable); a start request is not proof of a ready clip. Subscription failures are visible even when old history exists. Turning events off retains already-opened history in the response; a process started with events disabled does not open event storage until enabled. A fresh physical motion-to-clip test remains required after deployment.
 
 ### Tapo event port behind the ESP32
 
@@ -59,6 +59,14 @@ The operator-authorized mapping and server-only ACLs are installed on this deplo
 1. Configure recording storage and retention above. In live mode, verify one manual clip plays in History.
 2. Enable **ONVIF motion events**, save, and confirm a walk through the frame produces a **motion / active** event in History. If the camera only reports unknown topics, don't assume they are people or arm automatic clips.
 3. Enable **Record on motion** and save. Trigger fresh motion, then look for a ready **motion** clip in History. Clips include available audio. To disarm, turn **Record on motion** off and save; event history can stay enabled. No restart is required.
+
+Only a fresh `Changed` active edge triggers capture; `Initialized` synchronization
+never does. A fresh subscription clears old edge state so a missed inactive
+notification during disconnection cannot suppress every later active edge. The
+motion flag is armed before the worker starts, avoiding loss of its first change.
+Recorder/tool/storage failures cannot terminate the event subscriber; failed
+recording history reads return an error rather than a misleading empty library.
+
 
 This trigger is generic motion, not person recognition. It does not send PTZ commands. For the camera to follow a subject while the server records, turn on Motion Tracking in the Tapo app. Check a walk-through clip to confirm both behaviors on your firmware. The [C200C V5 specifications](https://www.tapo.com/en/product/smart-camera/tapo-c200c/v5/) list Person Detection and On-Device Machine Learning. To check local operation, enable Person Detection in the app, select Detection Recording for microSD, and test with camera Internet blocked but LAN access intact. Check a new person-labelled event, not just a generic server clip; absence of a remote push notification does not establish that local detection stopped.
 

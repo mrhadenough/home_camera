@@ -16,7 +16,7 @@ const stateLabels: Record<StreamState, string> = {
 const explanations: Record<StreamState, string> = {
   connecting: 'Waiting for playable video. If autoplay is blocked, select Play video.',
   live: 'Playing video from the configured camera. Hardware has not been physically verified.',
-  offline: 'Camera video is unavailable. Check the server configuration, then reconnect manually.',
+  offline: 'Camera video is unavailable. Video reconnects automatically while visible and online; camera commands are never replayed.',
   unsupported: 'This browser cannot play the negotiated stream. Try a browser with compatible MediaSource codecs.',
   expired: 'Your session has ended. Please sign in again.',
   denied: 'The server denied this stream origin. Open the console at its configured address.',
@@ -41,18 +41,96 @@ function StreamViewer({ name, configured, onExpired, children }: { name: string;
   useEffect(() => {
     if (!configured) return
     const video = videoRef.current!
-    const current = ++generation.current
-    setMuted(true); setSnapshotError(''); setZoom('1')
-    const dispose = startLiveStream(video, {
-      state: value => { if (generation.current === current) setState(value) },
-      audio: value => { if (generation.current === current) setAudio(value) },
-      expired: onExpired,
-    })
-    return () => {
+    // Fast recovery first, then one attempt per 30 seconds for a long outage.
+    const retryDelays = [1000, 2000, 4000]
+    let retries = 0
+    let retryTimer: ReturnType<typeof setTimeout> | undefined
+    let healthyTimer: ReturnType<typeof setTimeout> | undefined
+    let dispose: (() => void) | undefined
+    let streamState: StreamState = 'connecting'
+    let userPaused = false
+    let started = false
+    let stopped = false
+    const available = () => !document.hidden && navigator.onLine !== false
+    const terminal = () => ['expired', 'denied', 'unsupported'].includes(streamState)
+    function clearRetry() { clearTimeout(retryTimer); retryTimer = undefined }
+    function clearHealthy() { clearTimeout(healthyTimer); healthyTimer = undefined }
+    function markHealthy() {
+      if (healthyTimer !== undefined || !available() || userPaused || streamState !== 'live') return
+      healthyTimer = setTimeout(() => {
+        healthyTimer = undefined
+        if (!stopped && available() && !userPaused && streamState === 'live') retries = 0
+      }, 30000)
+    }
+    function release() {
+      clearHealthy()
       ++generation.current
-      dispose()
+      dispose?.(); dispose = undefined
       urls.current.forEach(url => URL.revokeObjectURL(url))
       urls.current.clear()
+    }
+    function scheduleRetry() {
+      if (stopped || !available() || userPaused || terminal()) return
+      if (!started) { connect(); return }
+      if (streamState !== 'offline' || retryTimer !== undefined) return
+      retryTimer = setTimeout(() => {
+        retryTimer = undefined
+        if (stopped || !available() || userPaused || streamState !== 'offline') return
+        retries = Math.min(retries + 1, retryDelays.length)
+        connect()
+      }, retryDelays[retries] ?? 30000)
+    }
+    function connect() {
+      clearRetry()
+      release()
+      started = true
+      streamState = 'connecting'
+      const current = generation.current
+      video.muted = true
+      setMuted(true); setAudio(false); setSnapshotError(''); setZoom('1')
+      dispose = startLiveStream(video, {
+        state: value => {
+          if (stopped || generation.current !== current) return
+          streamState = value
+          setState(value)
+          if (value === 'live') markHealthy()
+          else clearHealthy()
+          if (value === 'offline') scheduleRetry()
+          else clearRetry()
+        },
+        audio: value => { if (!stopped && generation.current === current) setAudio(value) },
+        paused: value => {
+          if (stopped || generation.current !== current) return
+          userPaused = value
+          if (value) clearRetry()
+          else scheduleRetry()
+        },
+        expired: () => { if (!stopped && generation.current === current) onExpired() },
+      })
+    }
+    function offline() {
+      clearRetry()
+      if (terminal() || !started) return
+      release()
+      streamState = 'offline'
+      setState('offline'); setAudio(false)
+    }
+    function visibility() {
+      if (document.hidden) { clearRetry(); clearHealthy() }
+      else { markHealthy(); scheduleRetry() }
+    }
+    window.addEventListener('offline', offline)
+    window.addEventListener('online', scheduleRetry)
+    document.addEventListener('visibilitychange', visibility)
+    if (available()) connect()
+    else if (navigator.onLine === false) setState('offline')
+    return () => {
+      stopped = true
+      clearRetry()
+      window.removeEventListener('offline', offline)
+      window.removeEventListener('online', scheduleRetry)
+      document.removeEventListener('visibilitychange', visibility)
+      release()
     }
   }, [attempt, configured, name, onExpired])
 
@@ -101,7 +179,7 @@ function StreamViewer({ name, configured, onExpired, children }: { name: string;
       <div className="viewer-empty"><h2>No video source configured</h2><p>This is an offline placeholder, not a live feed.<br />No camera or simulated footage is being displayed.</p><span className="outline-badge">HARDWARE NOT VERIFIED</span></div>
     </section>}
     {children(configured ? { state, audio, muted, zoom, snapshotError, snapshot, toggleMute, setZoom, details: <div className="stream-status"><p>{explanations[state]}</p>
-      <div className="internet-actions"><button onClick={() => setAttempt(n => n + 1)} disabled={state === 'expired'}>Reconnect video</button>
+      <div className="internet-actions"><button onClick={() => setAttempt(n => n + 1)} disabled={state === 'expired' || state === 'denied' || state === 'unsupported'}>Reconnect video</button>
         {state === 'connecting' && <button onClick={() => { void videoRef.current?.play().catch(() => {}) }}>Play video</button>}
       </div>
     </div> } : undefined)}
@@ -238,7 +316,7 @@ function ControlDeck({ camera, session, onExpired, onRefresh, refreshing, media 
         <p id="audio-reason" className="fine">{media ? media.audio ? 'Audio was negotiated. Video starts muted.' : 'No playable audio has been negotiated.' : reason('audio')}</p>
         <div className="disabled-control"><button disabled aria-describedby="tracking-reason">Auto tracking</button><p id="tracking-reason">{camera?.mode === 'demo' ? reason('auto_tracking') : 'Use the Tapo app to enable Motion Tracking and Person Detection. For camera-side event clips, select Detection Recording in the microSD recording schedule.'}</p></div>
         <section className="capabilities-card"><div className="card-heading"><h3>Camera capabilities</h3><button onClick={onRefresh} disabled={refreshing}>{refreshing ? 'Refreshing camera…' : 'Refresh camera'}</button></div>
-          <details><summary>Capabilities & diagnostics</summary><p className="muted compact">Server-reported capabilities, not physical hardware verification. Unavailable pan & tilt discovery retries automatically a few times.</p>
+          <details><summary>Capabilities & diagnostics</summary><p className="muted compact">Server-reported capabilities, not physical hardware verification. Camera diagnostics refresh automatically; unavailable discovery uses fast retries followed by slower checks.</p>
             <div className="capability-list">{capabilityIds.map(id => {
               const cap = camera?.capabilities.find(c => c.id === id)
               return <div className="capability" key={id}><div><strong>{cap?.name ?? labels[id]}</strong><p>{reason(id)}</p></div><span className="unknown-badge">{cap?.state === 'supported' ? 'Supported' : cap?.state === 'unsupported' ? 'Unsupported' : cap?.state === 'temporarily_unavailable' ? 'Temporarily unavailable' : 'Unknown'}</span></div>
@@ -256,9 +334,14 @@ function ControlDeck({ camera, session, onExpired, onRefresh, refreshing, media 
 
 export default function LiveCamera(props: LiveProps) {
   const { camera, onExpired } = props
+  // A diagnostics GET failing does not change the active server configuration.
+  // Keep video and its retry/terminal state; controls still receive no capabilities
+  // until a fresh response arrives. Logout/navigation releases the remembered route.
+  const playback = useRef({ name: 'Camera', configured: false })
+  if (camera) playback.current = { name: camera.name, configured: camera.mode === 'live' }
   return <div className="live-workspace">
     {/* Keep the deck and PTZ safety state mounted through camera refresh failures. */}
-    <StreamViewer name={camera?.name ?? 'Camera'} configured={camera?.mode === 'live'} onExpired={onExpired}>
+    <StreamViewer name={playback.current.name} configured={playback.current.configured} onExpired={onExpired}>
       {media => <ControlDeck {...props} media={media} />}
     </StreamViewer>
   </div>

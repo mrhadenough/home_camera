@@ -5,7 +5,7 @@ The optional **Settings → Camera Internet firewall** card controls the camera'
 ## Configure in Settings
 
 Open **Settings → Camera & router connections**. Enter the ESP32 router origin (for example `http://ROUTER_RESERVED_IP`), camera AP-side IPv4, and router administrator password, then save. Router changes apply immediately without restarting. Empty password input preserves the saved secret; the explicit clear-password checkbox removes authentication only for routers that do not require it. See [Settings persistence and environment migration](settings.md).
-Use the router's reserved IP rather than relying on `.local` discovery inside Docker. `.local` normally uses mDNS, which a Linux container with only `hosts: files dns` may not resolve even when direct LAN connectivity works. A host-entry mapping is an alternative; changing public DNS servers does not provide mDNS discovery.
+For DHCP changes, opt in once to [automatic host-side monitoring](dynamic-router.md); it updates the shared named transport for both camera and firewall without changing their saved policy identity. Otherwise use a reserved router IP. A `.local` URL alone is insufficient inside Docker; public DNS cannot provide mDNS discovery.
 
 Legacy `.env` values `ESP32_ROUTER_URL` and `CAMERA_IPV4`, together with the private `.local/secrets/router_password` file, seed initial connection settings. Once connections are saved in the UI, the private `.local/data/console.connections.json` takes precedence. Do not edit the seed file expecting it to replace a UI-saved password. Password replacement invalidates old router cookies while retaining temporary-access restoration plans.
 
@@ -15,7 +15,7 @@ The router origin and camera IPv4 must both be set or both left blank. Before ch
 
 ## Choose temporary or persistent access
 
-Status is fetched when Settings opens or you choose **Refresh status**, not periodically. Toggle actions use the server's verified response directly, without a follow-up status request. Status remains a last-observed result; refresh after a scheduled deadline or an external router change. The server-side restoration worker is independent of page requests and continues without browser polling.
+Status refreshes automatically every 10 seconds while Settings is visible and online, and when you choose **Refresh status**. Reads never replay mutations or enable access. The API also checks observed firewall policy approximately every 10 seconds without any browser open, logs transitions to unknown/recovery, and independently retries existing temporary/interrupted restoration intents on its two-second worker loop. Unknown ACL drift is reported, not automatically rewritten. Status is a last-observed rule state, not a connectivity audit or proof that numeric-IP service restrictions still match after DHCP changes.
 
 The card requires an explicit acknowledgement before enabling access because the camera can send telemetry and previously queued uploads immediately.
 

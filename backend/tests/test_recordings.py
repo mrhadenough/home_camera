@@ -487,3 +487,21 @@ def test_motion_flag_is_default_off_and_strict(settings):
     assert settings.motion_recording_enabled is False
     with pytest.raises(ValueError, match='motion recording flag'):
         replace(settings, motion_recording_enabled='1')
+
+
+def test_failed_recording_database_is_not_reported_as_empty_history(recorder):
+    service, _ = recorder
+    with service.db() as db:
+        db.execute("DROP TABLE recordings")
+    with pytest.raises(RecordingError) as error:
+        service.list()
+    assert error.value.status == 503
+    assert service.unavailable
+    assert "private storage" in error.value.message
+
+
+def test_uninitialized_recording_storage_is_not_reported_as_empty_history(settings):
+    service = Recordings(settings, FakeWorker())
+    with pytest.raises(RecordingError) as error:
+        service.list()
+    assert error.value.status == 503

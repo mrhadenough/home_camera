@@ -174,7 +174,7 @@ describe('Camera Internet firewall card', () => {
     expect(refreshButton()).toBeEnabled()
   })
 
-  it('fetches status once on mount and makes no periodic requests', async () => {
+  it('polls read-only status every 10 seconds and cleans up on unmount', async () => {
     vi.useFakeTimers()
     const view = render(<CameraInternet session={session} onExpired={vi.fn()} />)
     await act(async () => {})
@@ -182,14 +182,44 @@ describe('Camera Internet firewall card', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(screen.getByRole('status')).toHaveTextContent('Blocked — verified by server')
     await act(async () => { await vi.advanceTimersByTimeAsync(60000) })
-    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledTimes(7)
     expect(posts()).toHaveLength(0)
     view.unmount()
     await act(async () => { await vi.advanceTimersByTimeAsync(10000) })
-    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledTimes(7)
   })
 
-  it('never retries failed mutations or automatically refreshes status', async () => {
+  it.each(['hidden', 'offline', 'disabled', 'expired'])('suspends automatic firewall reads while %s', async reason => {
+    vi.useFakeTimers()
+    if (reason === 'disabled') status = { ...status, configured: false, mode: 'not_configured', access: 'unknown' }
+    if (reason === 'expired') fetchMock.mockResolvedValue(response({}, 401))
+    const expired = vi.fn()
+    const view = render(<CameraInternet session={session} onExpired={expired} />)
+    await act(async () => {})
+    if (reason === 'hidden') vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    if (reason === 'offline') vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000) })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(posts()).toHaveLength(0)
+    if (reason === 'expired') expect(expired).toHaveBeenCalledOnce()
+    view.unmount()
+    vi.restoreAllMocks()
+  })
+
+  it('automatically recovers from an initial read failure without enabling access', async () => {
+    vi.useFakeTimers()
+    fetchMock.mockRejectedValueOnce(new TypeError('offline'))
+    const view = render(<CameraInternet session={session} onExpired={vi.fn()} />)
+    await act(async () => {})
+    expect(screen.getByRole('status')).toHaveTextContent('Unknown')
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000) })
+    expect(screen.getByRole('status')).toHaveTextContent('Blocked — verified by server')
+    expect(enableButton()).toBeDisabled()
+    expect(posts()).toHaveLength(0)
+    view.unmount()
+  })
+
+  it('refreshes status after failed mutations without replaying the mutation', async () => {
     vi.useFakeTimers()
     const view = render(<CameraInternet session={session} onExpired={vi.fn()} />)
     await act(async () => {})
@@ -199,14 +229,14 @@ describe('Camera Internet firewall card', () => {
     status = { ...status, mode: 'unknown', access: 'unknown' }
     await act(async () => { await vi.advanceTimersByTimeAsync(15000) })
     expect(posts()).toHaveLength(1)
-    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
     expect(screen.getByRole('status')).toHaveTextContent('Unknown — not verified')
     expect(enableButton()).toBeDisabled()
     view.unmount()
   })
 
 
-  it('refreshes only on request, preserves details and does not overlap pending requests', async () => {
+  it('preserves details and does not overlap pending manual or automatic requests', async () => {
     vi.useFakeTimers()
     status = { ...status, mode: 'temporary', access: 'allowed', restore_at: Math.floor(Date.now() / 1000) + 180 }
     const view = render(<CameraInternet session={session} onExpired={vi.fn()} />)

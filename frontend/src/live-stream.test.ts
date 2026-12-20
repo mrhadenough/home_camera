@@ -7,7 +7,7 @@ beforeEach(() => { mockStreamingBrowser(); dispose = undefined })
 afterEach(() => { dispose?.(); vi.useRealTimers() })
 function start() {
   const video = document.createElement('video')
-  const callbacks = { state: vi.fn(), audio: vi.fn(), expired: vi.fn() }
+  const callbacks = { state: vi.fn(), audio: vi.fn(), expired: vi.fn(), paused: vi.fn() }
   dispose = startLiveStream(video, callbacks)
   return { video, callbacks, media: MockMediaSource.instances.at(-1)!, socket: MockSocket.instances.at(-1)! }
 }
@@ -163,6 +163,92 @@ describe('bounded same-origin MediaSource transport', () => {
     expect(video.hasAttribute('src')).toBe(false)
     expect(callbacks.state).not.toHaveBeenCalledWith('live')
   })
+
+  it.each(['waiting', 'stalled', 'emptied'])('bounds a post-playing %s without extending the deadline on more events or data', event => {
+    vi.useFakeTimers()
+    const { video, media, socket, callbacks } = start()
+    media.open(); socket.negotiate(); giveVideoFrames(video)
+    video.dispatchEvent(new Event('playing'))
+    vi.advanceTimersByTime(60000)
+    expect(callbacks.state).toHaveBeenLastCalledWith('live')
+    expect(vi.getTimerCount()).toBe(0)
+
+    video.dispatchEvent(new Event(event))
+    expect(callbacks.state).toHaveBeenLastCalledWith('connecting')
+    vi.advanceTimersByTime(14999)
+    video.dispatchEvent(new Event('waiting'))
+    video.dispatchEvent(new Event('stalled'))
+    socket.message(new ArrayBuffer(16)); media.source.complete()
+    expect(socket.close).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(callbacks.state).toHaveBeenLastCalledWith('offline')
+    expect(callbacks.audio).toHaveBeenLastCalledWith(false)
+    expect(socket.close).toHaveBeenCalledOnce()
+    expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:test-1')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('cancels the stall deadline only on playable recovery and rearms it for a later stall', () => {
+    vi.useFakeTimers()
+    const { video, media, socket, callbacks } = start()
+    media.open(); socket.negotiate(); giveVideoFrames(video)
+    video.dispatchEvent(new Event('playing'))
+    video.dispatchEvent(new Event('waiting'))
+    vi.advanceTimersByTime(14000)
+    Object.defineProperty(video, 'readyState', { configurable: true, value: 1 })
+    video.dispatchEvent(new Event('playing')) // Not actually playable: cannot cancel the deadline.
+    expect(vi.getTimerCount()).toBe(1)
+    giveVideoFrames(video)
+    video.dispatchEvent(new Event('playing'))
+    vi.advanceTimersByTime(60000)
+    expect(callbacks.state).toHaveBeenLastCalledWith('live')
+    video.dispatchEvent(new Event('stalled'))
+    vi.advanceTimersByTime(15000)
+    expect(callbacks.state).toHaveBeenLastCalledWith('offline')
+  })
+
+  it.each([false, true])('preserves a deliberate pause (already played: %s) until explicit resume', alreadyPlayed => {
+    vi.useFakeTimers()
+    const { video, media, socket, callbacks } = start()
+    media.open(); socket.negotiate()
+    if (alreadyPlayed) {
+      giveVideoFrames(video)
+      video.dispatchEvent(new Event('playing'))
+      video.dispatchEvent(new Event('waiting'))
+    }
+    video.pause(); video.dispatchEvent(new Event('pause'))
+    expect(callbacks.paused).toHaveBeenLastCalledWith(true)
+    video.dispatchEvent(new Event('waiting'))
+    video.dispatchEvent(new Event('stalled'))
+    media.source.endTime = 10
+    socket.message(new ArrayBuffer(16)); media.source.complete()
+    vi.advanceTimersByTime(60000)
+    expect(video.play).not.toHaveBeenCalled()
+    expect(socket.close).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+
+    void video.play(); video.dispatchEvent(new Event('play'))
+    expect(callbacks.paused).toHaveBeenLastCalledWith(false)
+    vi.advanceTimersByTime(15000)
+    expect(callbacks.state).toHaveBeenLastCalledWith('offline')
+  })
+
+  it('clears a pending stall deadline and all playback listeners on disposal', () => {
+    vi.useFakeTimers()
+    const { video, media, socket, callbacks } = start()
+    media.open(); socket.negotiate(); giveVideoFrames(video)
+    video.dispatchEvent(new Event('playing'))
+    video.dispatchEvent(new Event('stalled'))
+    dispose?.()
+    callbacks.state.mockClear(); callbacks.paused.mockClear()
+    for (const event of ['playing', 'waiting', 'stalled', 'emptied', 'pause', 'play']) video.dispatchEvent(new Event(event))
+    vi.advanceTimersByTime(60000)
+    expect(callbacks.state).not.toHaveBeenCalled()
+    expect(callbacks.paused).not.toHaveBeenCalled()
+    expect(socket.close).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
 
   it('bounds connection waiting and never automatically reconnects or polls', () => {
     vi.useFakeTimers()

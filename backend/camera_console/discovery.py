@@ -4,10 +4,13 @@ Multicast discovery does not cross this NAT boundary. Use its actual mappings,
 not guessed ports or the camera's otherwise unreachable AP-side address.
 """
 
+from concurrent.futures import ThreadPoolExecutor
+import http.client
 from dataclasses import dataclass
 import ipaddress
 import re
 import socket
+import threading
 import time
 from urllib.parse import urlsplit
 
@@ -23,6 +26,7 @@ class DiscoveredCamera:
     camera_ipv4: str
     rtsp_url: str
     onvif_url: str = ""
+    events_origin: str = ""
 
 
 def camera_from_mappings(page: Page, router_url: str, camera_ipv4: str = "") -> DiscoveredCamera:
@@ -87,7 +91,11 @@ def camera_from_mappings(page: Page, router_url: str, camera_ipv4: str = "") -> 
     if len(onvif_ports) > 1:
         raise DiscoveryError("Multiple ONVIF mappings found; use explicit endpoints")
     onvif = f"http://{authority}:{next(iter(onvif_ports))}/onvif/device_service" if onvif_ports else ""
-    return DiscoveredCamera(target, f"rtsp://{authority}:{next(iter(ports))}/stream1", onvif)
+    event_ports = forwards.get((target, 1024), set())
+    if len(event_ports) > 1:
+        raise DiscoveryError("Multiple event mappings found; use explicit endpoints")
+    events = f"http://{authority}:{next(iter(event_ports))}" if event_ports else ""
+    return DiscoveredCamera(target, f"rtsp://{authority}:{next(iter(ports))}/stream1", onvif, events)
 
 
 def discover_camera(router_url: str, camera_ipv4: str = "", router_password: str | None = None):
@@ -138,3 +146,84 @@ def port_reachable(url: str, timeout: float = 3) -> bool:
             return True
     except (OSError, ValueError):
         return False
+
+
+def _router_candidate(address: str, timeout: float):
+    """Unauthenticated fingerprint; only the exact relative auth redirect is allowed."""
+    deadline = time.monotonic() + timeout
+    connection = http.client.HTTPConnection(address, 80, timeout=timeout)
+    timer = None
+    try:
+        connection.connect()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        stream = connection.sock
+        def expire():
+            # close() alone does not interrupt a socket.makefile() held by
+            # HTTPResponse. Shutdown enforces the deadline even on byte drips.
+            try:
+                stream.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        timer = threading.Timer(remaining, expire)
+        timer.daemon = True
+        timer.start()
+        connection.request("GET", "/mappings", headers={"Connection": "close"})
+        response = connection.getresponse()
+        # Protected ESP32 firmware redirects /mappings to its local login page.
+        # Follow ONLY this exact relative auth route, never an arbitrary redirect.
+        if response.status == 303 and response.getheader("Location") == "/?auth_required=1":
+            response.read(1024)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            connection.timeout = remaining
+            if connection.sock is None:
+                connection.connect()
+            stream = connection.sock  # Redirect may have closed/replaced the socket.
+            if time.monotonic() >= deadline:
+                return None
+            connection.request("GET", "/", headers={"Connection": "close"})
+            response = connection.getresponse()
+        if response.status != 200:
+            return None
+        data = response.read(262145)
+        if len(data) > 262144 or time.monotonic() >= deadline:
+            return None
+        text = data.decode("utf-8", errors="replace")
+        page = Page.parse(text)
+        has_mappings = any(table and table[0][:5] == ["Interface", "Protocol", "Ext. Port", "Internal IP", "Int. Port"] for table in page.tables)
+        # A login form alone is not enough to identify this firmware.
+        branded_login = page.login and re.search(r"<title[^>]*>[^<]*ESP32[^<]*NAT", text, re.IGNORECASE)
+        if has_mappings or branded_login:
+            return {"router_url": f"http://{address}", "access": "login_required" if page.login else "mappings_available"}
+    except (OSError, ValueError, http.client.HTTPException):
+        pass
+    finally:
+        if timer is not None:
+            timer.cancel()
+            timer.join()
+        connection.close()
+    return None
+
+
+def scan_routers(network: str, timeout: float = 0.6):
+    """Explicit, bounded RFC1918 LAN scan. Candidates are NOT trusted devices.
+
+    This cannot traverse the ESP32's NAT to find the camera itself. No stored
+    credentials, firewall writes, movement, or automatic reconfiguration occurs.
+    """
+    try:
+        subnet = ipaddress.IPv4Network(network, strict=True)
+        private = (ipaddress.IPv4Network("10.0.0.0/8"), ipaddress.IPv4Network("172.16.0.0/12"),
+                   ipaddress.IPv4Network("192.168.0.0/16"))
+        if subnet.prefixlen < 24 or not any(subnet.subnet_of(block) for block in private):
+            raise ValueError
+        if not 0.1 <= timeout <= 3:
+            raise ValueError
+    except (ValueError, TypeError):
+        raise DiscoveryError("Scan requires an explicit RFC1918 IPv4 subnet of /24 or smaller and a 0.1–3s timeout") from None
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        found = pool.map(lambda host: _router_candidate(str(host), timeout), subnet.hosts())
+        return [candidate for candidate in found if candidate is not None]

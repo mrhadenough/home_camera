@@ -245,6 +245,9 @@ class OnvifClient:
     def _exchange(self, path: str, body: bytes, headers: dict[str, str],
                   deadline: float, guard=None) -> tuple[int, str, bytes]:
         """Direct http.client transport: no environment proxies or redirect handler."""
+        ready = getattr(self, "network_ready", None)
+        if ready is not None and not ready():
+            raise OnvifUnavailable("Named router transport is not current.")
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise OnvifUnavailable("ONVIF request timed out.")
