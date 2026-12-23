@@ -1,6 +1,7 @@
 """User-service installation without systemd, Docker, credentials or LAN access."""
 
 import importlib.util
+import json
 from pathlib import Path
 import stat
 import subprocess
@@ -83,7 +84,7 @@ def test_disable_only_own_unit_and_retains_all_project_records(installer, capsys
     assert record.read_text() == "restoration intent"
     assert any("disable" in command and "--now" in command for command in i.calls)
     assert not any("docker" in command[0] for command in i.calls)
-    assert "freshness will expire" in capsys.readouterr().out
+    assert "Saved settings were kept" in capsys.readouterr().out
 
 
 def test_no_matching_service_cannot_be_disabled(installer):
@@ -193,3 +194,67 @@ def test_missing_tools_do_not_write_service(installer, monkeypatch):
     monkeypatch.setattr(installer.module.shutil, "which", lambda name, **kwargs: None)
     assert installer.module.main(installer.args) == 1
     assert not installer.target.exists()
+
+
+def save_router(i, url):
+    path = i.root / ".local/data/console.connections.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"version": 1, "values": {"router_url": url}}))
+
+
+def resolve_to(i, monkeypatch, address):
+    fake = i.module.subprocess.run
+    def run(command, **kwargs):
+        if command[0] in {"getent", "avahi-resolve-host-name"}:
+            return SimpleNamespace(returncode=0, stdout=f"{address} STREAM\n".encode())
+        return fake(command, **kwargs)
+    monkeypatch.setattr(i.module.subprocess, "run", run)
+
+
+def test_auto_starts_when_the_name_is_the_saved_router(installer, monkeypatch):
+    save_router(installer, "http://192.168.1.42")
+    resolve_to(installer, monkeypatch, "192.168.1.42")
+    assert installer.module.main([*installer.args, "--auto"]) == 0
+    assert installer.target.is_file()
+
+
+@pytest.mark.parametrize("saved", [None, "", "http://192.168.1.99"])
+def test_auto_leaves_a_new_or_different_setup_alone(installer, monkeypatch, capsys, saved):
+    if saved is not None:
+        save_router(installer, saved)
+    resolve_to(installer, monkeypatch, "192.168.1.42")
+    assert installer.module.main([*installer.args, "--auto"]) == 0
+    assert not installer.target.exists() and installer.calls == []
+    assert "not started" in capsys.readouterr().out
+
+
+def test_auto_restarts_an_installed_service_after_the_address_changed(installer, monkeypatch):
+    i = installer
+    assert i.module.main(i.args) == 0
+    save_router(i, "http://192.168.1.46")
+    resolve_to(i, monkeypatch, "192.168.1.42")
+    assert i.module.main([*i.args, "--auto", "--disable"]) == 0
+    i.calls.clear()
+    assert i.module.main([*i.args, "--auto"]) == 0
+    assert any("enable" in command for command in i.calls)
+
+
+def test_auto_stop_without_a_service_does_nothing(installer):
+    assert installer.module.main([*installer.args, "--auto", "--disable"]) == 0
+    assert installer.calls == []
+
+
+def test_auto_problem_warns_on_start_but_fails_on_stop(installer, capsys):
+    i = installer
+    assert i.module.main(i.args) == 0
+    i.failures.update({"enable": 1, "disable": 1})
+    assert i.module.main([*i.args, "--auto"]) == 0
+    assert "Warning: router address monitoring is not running" in capsys.readouterr().err
+    assert i.module.main([*i.args, "--auto", "--disable"]) == 1
+
+
+def test_auto_skips_hosts_without_systemd(installer, monkeypatch, capsys):
+    monkeypatch.setattr(installer.module.shutil, "which", lambda name, **kwargs: None)
+    with pytest.raises(SystemExit) as result:
+        installer.module.main([*installer.args, "--auto"])
+    assert result.value.code == 0 and "skipped" in capsys.readouterr().out

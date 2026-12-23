@@ -5,6 +5,7 @@ export type Capability = { id: CapabilityId; name: string; state: 'unknown' | 's
 export type Camera = {
   name: string; mode: 'demo' | 'live'; connection: 'not_configured' | 'configured' | 'online' | 'temporarily_unavailable'; hardware_verified: false
   model: string | null; hardware_version: string | null; firmware: string | null
+  clock?: 'ok' | 'wrong' | 'refused' | null
   capabilities: Capability[]; message: string
 }
 export type Recording = {
@@ -88,6 +89,7 @@ const cameraCheck: Check<Camera> = (v): v is Camera => object(v) && typeof v.nam
   (v.mode === 'demo' || v.mode === 'live') &&
   (v.mode === 'demo' ? v.connection === 'not_configured' : ['not_configured', 'configured', 'online', 'temporarily_unavailable'].includes(v.connection as string)) &&
   v.hardware_verified === false && nullableString(v.model) && nullableString(v.hardware_version) && nullableString(v.firmware) &&
+  (v.clock === undefined || v.clock === null || ['ok', 'wrong', 'refused'].includes(v.clock as string)) &&
   typeof v.message === 'string' && Array.isArray(v.capabilities) && v.capabilities.every(c => object(c) &&
     capabilityIds.includes(c.id as CapabilityId) && typeof c.name === 'string' && typeof c.reason === 'string' &&
     (v.mode === 'demo' ? c.state === 'unknown' : ['unknown', 'supported', 'unsupported', 'temporarily_unavailable'].includes(c.state as string)))

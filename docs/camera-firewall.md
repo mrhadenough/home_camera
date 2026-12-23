@@ -53,12 +53,14 @@ For the adopted three-service layout (TCP 8554, 2020, 1024), review the exact di
 from the deployment checkout using the same persisted data directory:
 
 ```sh
-.venv/bin/python scripts/migrate_firewall.py --from-ip 192.168.1.46 --to-ip 192.168.1.42
+make firewall-check FROM=192.168.1.46 TO=192.168.1.42
 # Only after review/adoption, repeat with the printed approval digest:
-.venv/bin/python scripts/migrate_firewall.py --from-ip 192.168.1.46 --to-ip 192.168.1.42 --approve DIGEST
+make firewall-check FROM=192.168.1.46 TO=192.168.1.42 FIREWALL_ARGS="--approve DIGEST"
 ```
 
-`--to-ip` explicitly authorizes sending saved router credentials to that management
+It runs in Docker and says **Nothing to do** if no rule uses the old address.
+
+`--to-ip` (`TO`) explicitly authorizes sending saved router credentials to that management
 address. This standalone administrative command never launches the configured app,
 changes saved credentials/URLs, or reads/writes SQLite. `--data-dir` must point to
 the **same physical volume** used by the API, so their existing router lock is shared.

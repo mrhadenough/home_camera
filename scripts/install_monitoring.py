@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Opt in to the router watcher as a Linux systemd USER service.
+"""Run the router watcher as a Linux systemd USER service.
 
-No credentials are read and no packages, firewall rules or lingering settings are
+`make up` and `make stop` call this with --auto. No credentials are used and no packages, firewall rules or lingering settings are
 changed. mDNS need not be available at installation time: the watcher retries.
 """
 
@@ -16,6 +16,7 @@ import shutil
 import stat
 import subprocess
 import sys
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 UNIT = "camera-router-watch.service"
@@ -157,10 +158,16 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--trust-mdns", action="store_true", required=True,
                         help="Explicitly authorize unauthenticated mDNS transport")
+    parser.add_argument("--auto", action="store_true",
+                        help="For make: do nothing where the service is not needed or not possible")
     parser.add_argument("--hostname", default="esp32-nat-router.local")
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--disable", action="store_true", help="Stop/disable the exact installed unit; retain records")
     args = parser.parse_args(argv)
+    if args.auto and (sys.platform != "linux" or not shutil.which("systemctl")):
+        if not args.disable:
+            print("Router address monitoring skipped: it requires Linux with systemd.")
+        raise SystemExit(0)
     if sys.platform != "linux":
         parser.error("Monitoring installation requires Linux with a systemd user manager.")
     if os.getuid() == 0 or os.geteuid() != os.getuid():
@@ -174,7 +181,18 @@ def parse_args(argv=None):
         args.hostname = helpers.normalize_hostname(args.hostname)
     except ValueError:
         parser.error("Use a single ASCII hostname under .local.")
+    args.helpers = helpers
     return args
+
+
+def saved_router_has_name(args, root):
+    """Trust the name on first use only if it leads to the router saved in Settings."""
+    try:
+        document = args.helpers.read_json(root / ".local/data/console.connections.json")
+        host = urlsplit(document["values"]["router_url"]).hostname
+        return bool(host) and args.helpers.resolve_ipv4(args.hostname) == host
+    except (args.helpers.WatchError, OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False
 
 
 def install(args):
@@ -194,6 +212,14 @@ def install(args):
         raise InstallError("XDG_CONFIG_HOME must be absolute.")
     unit_dir = safe_path(config / "systemd/user")
     target = unit_dir / UNIT
+    if args.auto and not os.path.lexists(target):
+        if args.disable:
+            return
+        # Without a saved router the watcher would only stop a working console.
+        if not saved_router_has_name(args, root):
+            print(f"Router address monitoring not started: {args.hostname} is not the router saved in Settings. "
+                  "This is normal before the camera is connected.")
+            return
     tool = shutil.which("systemctl")
     if not tool:
         raise InstallError("systemctl is required; no packages were installed.")
@@ -209,8 +235,7 @@ def install(args):
         if not present:
             raise InstallError("No matching installed service to disable.")
         systemctl(tool, "disable", "--now", UNIT, timeout=ACTION_TIMEOUT)
-        print("Monitoring disabled; monitoring transport freshness will expire. "
-              "Applied overrides and restoration records were retained.")
+        print("Router address monitoring stopped. Saved settings were kept.")
         return
 
     # Use a fixed service PATH, not the login shell's possibly different PATH.
@@ -232,7 +257,7 @@ def install(args):
     check_manager_unit(tool, target, require_loaded=True)
     systemctl(tool, "enable", "--now", UNIT, timeout=ACTION_TIMEOUT)
     systemctl(tool, "is-active", "--quiet", UNIT)
-    print("Router monitoring enabled and active (unauthenticated mDNS explicitly trusted).")
+    print(f"Router address monitoring enabled and active for {args.hostname}.")
     loginctl = shutil.which("loginctl")
     linger = run([loginctl, "show-user", str(os.getuid()), "--property=Linger", "--value"],
                  capture=True, required=False) if loginctl else None
@@ -248,6 +273,10 @@ def main(argv=None):
     except (InstallError, OSError, ValueError) as exc:
         # Never echo exception text, command output, or file contents.
         message = str(exc) if isinstance(exc, InstallError) else "Installation failed: check project files and private, non-symlink service paths."
+        if args.auto and not args.disable:
+            # The console is already running; report this without failing `make up`.
+            print(f"Warning: router address monitoring is not running. {message}", file=sys.stderr)
+            return 0
         print(message, file=sys.stderr)
         return 1
     return 0

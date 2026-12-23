@@ -192,7 +192,7 @@ function StreamViewer({ name, configured, onExpired, children, diagnostics, onSe
 function PtzControls({ camera, session, onExpired, open, onClose }: { camera?: Camera; session: Session; onExpired: () => void; open: boolean; onClose: () => void }) {
   const supported = camera?.mode === 'live' && camera.capabilities.some(c => c.id === 'ptz' && c.state === 'supported')
   const reason = camera?.capabilities.find(c => c.id === 'ptz')?.reason ?? 'Pan & tilt is not available yet.'
-  const [stepMs, setStepMs] = useState(250)
+  const [stepMs, setStepMs] = useState<100 | 250>(250)
   const [moving, setMoving] = useState(false)
   const [stopping, setStopping] = useState(false)
   const [uncertain, setUncertain] = useState(false)
@@ -214,7 +214,7 @@ function PtzControls({ camera, session, onExpired, open, onClose }: { camera?: C
       await api.ptz(stop ? { action } : { action, duration_ms: stepMs }, session.csrf_token)
       if (!mounted.current || sequence.current !== current) return
       setUncertain(false)
-      setMessage(stop ? 'Stop accepted. Physical movement has not been verified.' : 'Step accepted. The server bounds movement and sends Stop automatically.')
+      setMessage(stop ? 'Stopped.' : 'Moved one step.')
     } catch (error) {
       if (!mounted.current) return
       if (error instanceof ApiError && (error.status === 401 || (session.auth_disabled && error.status === 403))) { onExpired(); return }
@@ -232,21 +232,20 @@ function PtzControls({ camera, session, onExpired, open, onClose }: { camera?: C
   return <>
     <ControlPanel id="ptz" title="Pan & tilt" open={open} onClose={onClose}>
       <div className="ptz-layout">
-        <div className="dpad" role="group" aria-label="Pan and tilt controls">{([
+        <div className={`dpad${moving || stopping || uncertain ? ' dpad-moving' : ''}`} role="group" aria-label="Pan and tilt controls">{([
           ['up', 'Tilt up', 'up'], ['left', 'Pan left', 'left'], ['right', 'Pan right', 'right'], ['down', 'Tilt down', 'down'],
         ] as const).map(([action, label, icon], index) => <button key={action} aria-label={label} aria-describedby="ptz-reason" className={`direction direction-${index}`}
           disabled={!supported || moving || stopping || uncertain} onKeyDown={event => { if (event.repeat) event.preventDefault() }}
           onClick={() => { void send(action) }}><ControlIcon name={icon} /></button>)}
           <div className="dpad-stop">{stopButton}</div>
         </div>
-        <div className="ptz-options"><label>Step duration <select value={stepMs} disabled={!supported || moving || stopping || uncertain} onChange={e => setStepMs(Number(e.target.value))}>
-          <option value={100}>100 ms</option><option value={250}>250 ms (default)</option>
-        </select></label><p className="fine">One click, one bounded step + automatic Stop. No hold-to-move. Camera fallback timeout ≤ 1 s.</p></div>
+        <div className="ptz-steps" role="group" aria-label="Step size">{([[100, 'Small step'], [250, 'Normal step']] as const).map(([value, label]) =>
+          <button key={value} aria-pressed={stepMs === value} disabled={!supported || moving || stopping || uncertain} onClick={() => setStepMs(value)}>{label}</button>)}</div>
       </div>
-      <details className="control-details"><summary>Movement availability & safety</summary><p className="fine" id="ptz-reason">{reason}</p></details>
-      {message && <p role={uncertain ? 'alert' : 'status'} className={uncertain ? 'error-message' : 'info-message'}>{message}</p>}
+      <p id="ptz-reason" className={supported || moving || stopping || uncertain ? 'sr-only' : 'fine ptz-note'}>{supported ? 'Moves one step per tap.' : reason}</p>
+      {message && <p role={uncertain ? 'alert' : 'status'} className={uncertain ? 'error-message' : 'sr-only'}>{message}</p>}
     </ControlPanel>
-    {!open && (moving || stopping || uncertain) && <div className="ptz-safety"><p role={uncertain ? 'alert' : 'status'}>{uncertain ? message : 'A bounded step is pending. Stop remains available.'}</p>{stopButton}</div>}
+    {!open && (moving || stopping || uncertain) && <div className="ptz-safety"><p role={uncertain ? 'alert' : 'status'}>{uncertain ? message : 'The camera is moving.'}</p>{stopButton}</div>}
   </>
 }
 

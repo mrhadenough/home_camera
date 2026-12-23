@@ -16,26 +16,25 @@ Tested with a C200C, hardware 5.0, firmware 1.5.7.
 - [x] Camera setup from the router address and two logins, with automatic discovery
 - [x] Camera internet access switch (ESP32 firewall)
 - [x] Follows the router when its address changes
+- [x] Sets the camera clock from the server (new; not yet confirmed on the camera)
 
 ### To do
 
 - [ ] **Motion notifications.** Next step. Choose the channel first: phone push, Telegram or email.
 - [ ] **Auto tracking switch.** Needs a router forward to camera port 443 and probably the TP-Link account password. Turn console login on first. Until then, use the Tapo app. [Findings](docs/camera-capabilities.md#motion-detection-versus-tracking)
 - [ ] **Turn on console login** where `APP_DISABLE_AUTH=1` is set. Without it, anyone who can reach the console controls the camera and firewall.
-- [ ] **Fix the camera clock.** It is wrong, probably because blocked internet access stops time sync. Timestamps drawn on video are affected; History uses server time.
 - [ ] **Record from before the motion starts,** and extend a clip while motion continues.
-- [ ] **Check the router firewall rules** after its last address change. [How to](docs/camera-firewall.md#explicit-service-destination-migration-after-dhcp-changes)
 - [ ] **Camera microSD history.** Browse, play and download clips stored on the camera's card. Probably needs the TP-Link account password and extra router forwards, like auto tracking.
 
 Not planned for now: two-way talk.
 
 ## Quick start
 
-Requires Linux, Make, Python 3.13+, Docker Engine and Docker Compose v2.
+Requires Linux, Make, Docker Engine and Docker Compose v2. Setup and maintenance scripts run in Docker.
 
 ```sh
 make up      # first run asks you to choose a console password
-make down    # stop; keeps your data
+make stop    # stop; keeps your data
 ```
 
 1. Open **http://localhost:8080** and sign in as `admin`.
@@ -45,11 +44,7 @@ make down    # stop; keeps your data
 
 The router must forward ports to the camera: 554 for video, 2020 for pan and tilt, 1024 for motion. See [router setup](docs/ESP32_CAMERA_SETUP.md).
 
-If the router's address can change, run this once on the server. It makes the console trust the name `esp32-nat-router.local` on your network:
-
-```sh
-make camera-monitor-enable MONITOR_ARGS=--trust-mdns
-```
+After the camera is connected, run `make up` once more. It starts a small background service that follows the router, by its name `esp32-nat-router.local`, when its address changes. `make stop` stops it. The service needs Python 3 and systemd on the server. [Details](docs/dynamic-router.md)
 
 ## Capabilities
 

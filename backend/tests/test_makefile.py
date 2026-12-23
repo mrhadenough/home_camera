@@ -8,6 +8,8 @@ import subprocess
 import pytest
 
 
+TOOLS = f"compose run --rm --build --user {os.getuid()}:{os.getgid()} tools "
+MONITOR = "scripts/install_monitoring.py --auto --trust-mdns"
 ROOT = Path(__file__).resolve().parents[2]
 pytestmark = pytest.mark.skipif(shutil.which("make") is None, reason="make is not installed")
 
@@ -19,7 +21,7 @@ def make_project(tmp_path):
     runner.write_text(
         '#!/bin/sh\n'
         'printf "%s\\n" "$*" >> "$CALL_LOG"\n'
-        'if [ "$1" = scripts/setup.py ]; then exit "${SETUP_EXIT:-0}"; fi\n'
+        'case "$*" in *scripts/setup.py) exit "${SETUP_EXIT:-0}";; esac\n'
     )
     runner.chmod(0o700)
     env = os.environ.copy()
@@ -47,21 +49,22 @@ def make_project(tmp_path):
 def test_up_runs_setup_before_starting_containers(make_project, targets):
     result, calls = make_project(*targets)
     assert result.returncode == 0, result.stderr
-    assert calls == ["scripts/setup.py", "compose up --build -d"]
+    assert calls == [TOOLS + "scripts/setup.py", "compose up --build -d", MONITOR]
 
 
 def test_up_does_not_start_containers_if_setup_fails(make_project):
     result, calls = make_project("up", setup_exit=1)
     assert result.returncode != 0
-    assert calls == ["scripts/setup.py"]
+    assert calls == [TOOLS + "scripts/setup.py"]
 
 
 @pytest.mark.parametrize(
     ("target", "expected"),
-    [("setup", ["scripts/setup.py"]), ("down", ["compose down"]),
-     ("camera-discover", ["scripts/configure_camera.py --discover-only"]),
-     ("camera-setup", ["scripts/setup.py", "scripts/configure_camera.py"]),
-     ("camera-connect", ["scripts/setup.py", "scripts/configure_camera.py", "compose up --build -d"])],
+    [("setup", [TOOLS + "scripts/setup.py"]), ("down", [MONITOR + " --disable", "compose down"]),
+     ("stop", [MONITOR + " --disable", "compose down"]),
+     ("camera-discover", [TOOLS + "scripts/configure_camera.py --discover-only"]),
+     ("camera-setup", [TOOLS + "scripts/setup.py", TOOLS + "scripts/configure_camera.py"]),
+     ("camera-connect", [TOOLS + "scripts/setup.py", TOOLS + "scripts/configure_camera.py", "compose up --build -d", MONITOR])],
 )
 def test_standalone_targets(make_project, target, expected):
     result, calls = make_project(target)
@@ -69,18 +72,57 @@ def test_standalone_targets(make_project, target, expected):
     assert calls == expected
 
 
-@pytest.mark.parametrize("target,action", [("up", "up --build -d"), ("down", "down"), ("camera-apply", "up -d --force-recreate api media")])
+@pytest.mark.parametrize("target,action", [("up", "up --build -d"), ("down", "down"), ("stop", "down"), ("camera-apply", "up -d --force-recreate api media")])
 def test_normal_operations_preserve_applied_mdns_override(make_project, tmp_path, target, action):
     override = tmp_path / ".local/router-discovery/compose.json"
     override.parent.mkdir(parents=True)
     override.write_text("{}")
     result, calls = make_project(target)
     assert result.returncode == 0, result.stderr
-    assert calls[-1] == f"compose -f compose.yaml -f .local/router-discovery/compose.json {action}"
+    assert [call for call in calls if call.startswith("compose")][-1] == f"compose -f compose.yaml -f .local/router-discovery/compose.json {action}"
 
 
-@pytest.mark.parametrize("target,flag", [("camera-monitor-enable", ""), ("camera-monitor-disable", "--disable ")])
-def test_monitor_service_targets_forward_explicit_opt_in_without_setup_or_docker(make_project, target, flag):
-    result, calls = make_project(target, "MONITOR_ARGS=--trust-mdns --hostname router.local")
+def test_monitor_hostname_can_be_changed(make_project):
+    result, calls = make_project("stop", "MONITOR_ARGS=--hostname router.local")
     assert result.returncode == 0, result.stderr
-    assert calls == [f"scripts/install_monitoring.py {flag}--trust-mdns --hostname router.local"]
+    assert calls[0] == MONITOR + " --disable --hostname router.local"
+
+
+def test_up_without_monitoring_stops_it_and_ignores_its_address(make_project, tmp_path):
+    override = tmp_path / ".local/router-discovery/compose.json"
+    override.parent.mkdir(parents=True)
+    override.write_text("{}")
+    result, calls = make_project("up", "MONITOR=off")
+    assert result.returncode == 0, result.stderr
+    assert calls == [TOOLS + "scripts/setup.py", MONITOR + " --disable", "compose up --build -d"]
+
+
+@pytest.mark.parametrize("target", ["up", "stop"])
+def test_works_without_python_on_the_host(make_project, target):
+    result, calls = make_project(target, "PYTHON=no-such-python")
+    assert result.returncode == 0, result.stderr
+    assert not any("install_monitoring" in call for call in calls)
+
+
+def test_firewall_check_runs_in_docker_and_needs_both_addresses(make_project):
+    result, calls = make_project("firewall-check", "FROM=192.168.1.46", "TO=192.168.1.42")
+    assert result.returncode == 0, result.stderr
+    assert calls == [TOOLS + "scripts/migrate_firewall.py --from-ip 192.168.1.46 --to-ip 192.168.1.42"]
+
+
+def test_firewall_check_without_addresses_only_explains(tmp_path):
+    result = subprocess.run(["make", "-f", str(ROOT / "Makefile"), "COMPOSE=false", "firewall-check"],
+                            cwd=tmp_path, capture_output=True, text=True, timeout=10)
+    assert result.returncode != 0 and "Usage: make firewall-check" in result.stdout
+
+
+def test_password_reset_reloads_the_api(make_project):
+    result, calls = make_project("reset-password")
+    assert result.returncode == 0, result.stderr
+    assert calls == [TOOLS + "scripts/setup.py --reset-password", "compose up -d --force-recreate api"]
+
+
+def test_discovery_options_replace_the_default(make_project):
+    result, calls = make_project("camera-discover", "ARGS=--scan-network 192.168.1.0/24")
+    assert result.returncode == 0, result.stderr
+    assert calls == [TOOLS + "scripts/configure_camera.py --scan-network 192.168.1.0/24"]

@@ -14,7 +14,7 @@ def test_poll_only_probes_and_retries_initialization():
     camera, events = Mock(), Mock()
     monitor = RecoveryMonitor(camera, events)
     monitor.poll()
-    assert camera.mock_calls == [("probe", (), {})]
+    assert camera.mock_calls == [("probe", (), {}), ("fix_clock", (), {})]
     assert events.mock_calls == [("retry_start", (), {})]
 
 

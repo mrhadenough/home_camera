@@ -1,4 +1,4 @@
-"""Read-only camera checks and initialization recovery, independent of browsers."""
+"""Camera checks, clock correction and initialization recovery, independent of browsers."""
 
 import logging
 import threading
@@ -23,6 +23,12 @@ class RecoveryMonitor:
                 probe()
             except Exception:
                 log.warning("Automatic camera diagnostics could not be refreshed; retrying.")
+        fix_clock = getattr(self.camera, "fix_clock", None)
+        if fix_clock is not None:
+            try:
+                fix_clock()
+            except Exception:
+                log.warning("Camera clock could not be checked; retrying.")
         try:
             self.events.retry_start()
         except Exception:

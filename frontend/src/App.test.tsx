@@ -309,7 +309,7 @@ describe('Camera console', () => {
     const user = userEvent.setup()
     await openConsole()
     await user.click(screen.getByRole('button', { name: 'Pan & tilt controls' }))
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Step duration' }), '100')
+    await user.click(screen.getByRole('button', { name: 'Small step' }))
     await user.click(screen.getByRole('button', { name: 'Pan left' }))
     if (state === 'uncertain') expect(screen.getByRole('alert')).toHaveTextContent('Movement status is uncertain')
     await user.click(screen.getByRole('button', { name: 'More controls' }))
@@ -325,7 +325,7 @@ describe('Camera console', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Retry camera' })).not.toBeInTheDocument())
     expect(MockSocket.instances).toHaveLength(1)
     expect(screen.getByRole('button', { name: 'Pan left' })).toBeDisabled()
-    expect(screen.getByRole('combobox', { name: 'Step duration' })).toHaveValue('100')
+    expect(screen.getByRole('button', { name: 'Small step' })).toHaveAttribute('aria-pressed', 'true')
     expect(fetchMock.mock.calls.filter(([url]) => url === '/api/ptz')).toHaveLength(1)
     overrides['/api/ptz'] = () => response({ status: 'accepted', action: 'stop', message: 'Accepted' })
     await user.click(screen.getByRole('button', { name: 'Stop' }))
@@ -334,7 +334,7 @@ describe('Camera console', () => {
       await act(async () => finish(response({ status: 'accepted', action: 'left', message: 'stale result' })))
     }
     expect(screen.getByRole('button', { name: 'Pan left' })).toBeEnabled()
-    expect(screen.getByText('Stop accepted. Physical movement has not been verified.')).toBeVisible()
+    expect(screen.getByText('Stopped.')).toBeVisible()
     expect(fetchMock.mock.calls.filter(([url]) => url === '/api/ptz')).toHaveLength(2)
   })
 

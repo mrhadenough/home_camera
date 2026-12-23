@@ -27,6 +27,7 @@ class CameraStatus(BaseModel):
     model: str | None = None
     hardware_version: str | None = None
     firmware: str | None = None
+    clock: str | None = None  # ok, wrong or refused; None when unknown.
     capabilities: list[Capability]
     message: str
 

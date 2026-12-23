@@ -114,6 +114,24 @@ services:
     networks: [control, camera_access]
     logging: *logging
 
+  # Setup and maintenance scripts, started only by make. No host Python needed.
+  tools:
+    build: ./backend
+    profiles: [tools]
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    entrypoint: [python]
+    working_dir: /workspace
+    environment:
+      HOME: /tmp
+    volumes:
+      - .:/workspace
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [camera_access]
+
 secrets:
   console_password_hash:
     file: ./.local/secrets/console_password_hash

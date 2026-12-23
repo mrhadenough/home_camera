@@ -372,7 +372,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(422, "Invalid connection settings; re-enter credentials when changing destinations") from None
             previous = connections.value
             if connections.network.hostname and value.router_url != previous.router_url:
-                raise HTTPException(409, "Router transport is managed by the host mDNS watcher; disable it before changing router identity")
+                raise HTTPException(409, "The router address is followed automatically. To change it here, first run: make up MONITOR=off")
             identity_changed = (value.router_url, value.camera_ipv4) != (previous.router_url, previous.camera_ipv4)
             if identity_changed and firewall.configured:
                 # Never abandon an outstanding restoration window or an unknown policy.

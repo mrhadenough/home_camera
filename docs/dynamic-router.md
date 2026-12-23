@@ -56,7 +56,7 @@ reported as successful cutovers. This briefly interrupts video and active clips;
 recordings are finalized/interrupted honestly, not automatically restarted. No
 movement or manual recording-start request is replayed.
 
-`make up` and `make down` automatically include the applied override. For manual
+`make up` and `make stop` automatically include the applied override. For manual
 Compose operations **always include it**, otherwise you can undo named routing:
 
 ```sh
@@ -125,22 +125,26 @@ Use `--interval` and `--stale-after` deliberately; the latter is bounded to one 
 
 ## Run continuously with a user service
 
-After `make up`, enable unattended monitoring once on the Linux deployment host:
+`make up` starts the service and `make stop` stops it (`make down` is the same as
+`make stop`). Nothing else is needed. To see its log:
 
 ```sh
-make camera-monitor-enable MONITOR_ARGS=--trust-mdns
-# Equivalent; optionally add --hostname your-router.local:
-python3 scripts/install_monitoring.py --trust-mdns
 journalctl --user -u camera-router-watch.service -f
 ```
 
-This explicit opt-in authorizes the default `esp32-nat-router.local` name. The
-installer checks Linux/regular-user execution, the systemd user manager, Docker
+The first time, `make up` installs the service only if `esp32-nat-router.local`
+leads to the router saved in Settings, so a new or demo installation is left alone.
+From then on the name is trusted, also after the address changes. Use
+`make up MONITOR_ARGS="--hostname your-router.local"` for another name (and the same
+option with `make stop`). A problem with the service is shown as a warning; it does
+not stop `make up`.
+
+The installer checks Linux/regular-user execution, the systemd user manager, Docker
 Compose and resolver tools, then creates a private user unit, reloads systemd,
 enables it now and checks that it is active. The watcher restarts on failure and
 retries unavailable mDNS/Docker itself; install success is **not** proof of a ready
-camera or verified ACLs. It never installs packages, reads camera/router secrets,
-changes ACLs, grants privileges, or modifies lingering. Paths with symlinks,
+camera or verified ACLs. It reads only the router address from the saved
+settings, not the passwords, and never installs packages, changes ACLs, grants privileges, or modifies lingering. Paths with symlinks,
 spaces or systemd expansion characters are deliberately unsupported. Exact reruns
 are idempotent; another project's unit, manual example unit or service drop-ins
 are rejected rather than overwritten. Resolve those conflicts explicitly.
@@ -154,9 +158,9 @@ host-admin setup may instead use `infra/router-watch.service.example`.
 
 Only one applying watcher can own the project lock. Monitoring without `--apply`
 is read-only and makes no files or Docker calls. Stopping the watcher intentionally
-will eventually make named transport unavailable; do not disable it casually
-during a temporary firewall window. Stop the watcher deliberately before using
-`make down` for maintenance so it cannot recover/restart consumers later.
+will eventually make named transport unavailable; do not run `make stop`
+during a temporary firewall window. `make stop` stops the watcher before the
+containers, so it cannot start them again.
 
 ## Automatic camera and firewall recovery
 
@@ -205,19 +209,17 @@ For the reported `.46 → .42` change, the protected `/mappings` page returned a
 relative login route without sending credentials or following arbitrary redirects.
 The negative earlier scan was not proof that no ESP32 was present.
 
-## Disable deliberately
+## Run without it
 
-Verify the live firewall and intended static addressing, and review outstanding
-restoration plans first. Then stop/disable the exact installed user service:
+To use a fixed address, or to change the router address in Settings, first review
+the live firewall and any outstanding restoration plans. Then run:
 
 ```sh
-make camera-monitor-disable MONITOR_ARGS=--trust-mdns
-# Add the same --hostname used at installation if it was customized.
+make up MONITOR=off
 ```
 
-This retains the unit, private Compose override and all restoration records;
-it does not migrate back to static routing. After explicitly confirming the
-static configuration, remove the private Compose override and rebuild/recreate
-the pair with the base configuration. Merely stopping the watcher does not make
-the old literal IP valid again. Never delete policy snapshots or access plans to
-bypass a failed check.
+This stops the service and ignores the address it had applied; saved settings and
+restoration records are kept. Save the router's current address in **Settings**: the
+old literal IP does not become valid again by itself. Keep adding `MONITOR=off` to
+`make` commands for as long as you want to run without the service. Never delete
+policy snapshots or access plans to bypass a failed check.

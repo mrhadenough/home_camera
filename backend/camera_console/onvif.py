@@ -170,6 +170,7 @@ class OnvifClient:
         self._stop_failed = False
         self._wake: threading.Event | None = None
         self._clock_offset = 0.0
+        self._clock_known = False
 
     def set_velocity(self, velocity: float) -> None:
         if type(velocity) not in (int, float) or not math.isfinite(velocity) or not 0.1 <= velocity <= 1:
@@ -391,20 +392,63 @@ class OnvifClient:
                            action, failure, (time.monotonic() - started) * 1000)
             raise OnvifUnavailable("ONVIF request unavailable.") from None
 
-    def _sync_clock(self, timeout: float = 0.75) -> None:
-        # Isolated cameras can have a different clock. Read it; never set it.
+    def _read_clock(self, timeout: float = 0.75) -> tuple[float, str, bool]:
+        """Camera clock offset from this server in seconds, its time zone and summer-time flag."""
         try:
             clock = self._soap(self._device_path, TDS, "GetSystemDateAndTime", timeout=timeout)
-            utc = clock.find(f"{{{TDS}}}SystemDateAndTime/{{{TT}}}UTCDateTime")
+            system = clock.find(f"{{{TDS}}}SystemDateAndTime")
+            utc = system.find(f"{{{TT}}}UTCDateTime")
             date, clock_time = utc.find(f"{{{TT}}}Date"), utc.find(f"{{{TT}}}Time")
             stamp = datetime(*[int(_text(date, TT, key)) for key in ("Year", "Month", "Day")],
                              *[int(_text(clock_time, TT, key)) for key in ("Hour", "Minute", "Second")],
                              tzinfo=timezone.utc)
-            if not 2000 <= stamp.year <= 2100:
+            if not 1970 <= stamp.year <= 2100:
                 raise ValueError
-            self._clock_offset = stamp.timestamp() - time.time()
-        except (OnvifUnavailable, ValueError, TypeError, AttributeError):
+            zone = system.findtext(f"{{{TT}}}TimeZone/{{{TT}}}TZ") or ""
+            zone = zone if re.fullmatch(r"[A-Za-z0-9+:.,/<>_-]{1,64}", zone) else ""
+            summer = (system.findtext(f"{{{TT}}}DaylightSavings") or "").strip().lower() in {"true", "1"}
+            return stamp.timestamp() - time.time(), zone, summer
+        except (ValueError, TypeError, AttributeError):
+            raise OnvifUnavailable("Camera clock could not be read.") from None
+
+    def _sync_clock(self, timeout: float = 0.75) -> None:
+        # Isolated cameras can have a different clock. Reading never changes it.
+        try:
+            self._clock_offset, self._clock_known = self._read_clock(timeout)[0], True
+        except OnvifUnavailable:
+            self._clock_offset, self._clock_known = 0.0, False
+
+    @property
+    def clock_error(self) -> float | None:
+        """Last observed difference from server time, or None when unknown."""
+        return self._clock_offset if self._clock_known else None
+
+    def set_clock(self) -> bool:
+        """Set UTC from this server, keep the camera's time zone settings, then read it back."""
+        if not self._move_lock.acquire(blocking=False):
+            raise OnvifBusy("ONVIF operation already in progress.")
+        try:
+            offset, zone, summer = self._read_clock()
+            self._clock_offset, self._clock_known = offset, True
+
+            def populate(operation):
+                now = datetime.now(timezone.utc)
+                _child(operation, TDS, "DateTimeType", "Manual")
+                _child(operation, TDS, "DaylightSavings", "true" if summer else "false")
+                if zone:
+                    _child(_child(operation, TDS, "TimeZone"), TT, "TZ", zone)
+                value = _child(operation, TDS, "UTCDateTime")
+                clock, date = _child(value, TT, "Time"), _child(value, TT, "Date")
+                for parent, names in ((clock, ("Hour", "Minute", "Second")), (date, ("Year", "Month", "Day"))):
+                    for name in names:
+                        _child(parent, TT, name, str(getattr(now, name.lower())))
+            self._soap(self._device_path, TDS, "SetSystemDateAndTime", populate)
+            # Accepted: sign the next requests with server time even if the read-back fails.
             self._clock_offset = 0.0
+            self._clock_offset = self._read_clock()[0]
+            return abs(self._clock_offset) <= 5
+        finally:
+            self._move_lock.release()
 
     def check_connection(self) -> None:
         """Read-only clock/account check without motor or safety-state changes."""

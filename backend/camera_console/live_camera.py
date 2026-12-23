@@ -1,5 +1,6 @@
 """One configured camera: read-only discovery, gateway observations and bounded PTZ."""
 
+import logging
 import threading
 import time
 
@@ -7,6 +8,11 @@ from .camera import CameraStatus, Capability, CapabilityState, DemoCamera
 from .camera_config import CameraAccount
 from .config import Settings
 from .onvif import OnvifBusy
+
+
+log = logging.getLogger(__name__)
+CLOCK_TOLERANCE_SECONDS = 30
+CLOCK_RETRY_SECONDS = 600
 
 
 class CameraUnavailable(Exception):
@@ -28,6 +34,8 @@ class LiveCamera:
         self.probe_failed = False
         self.mime = ""
         self.viewers = 0
+        self.clock = None
+        self.clock_retry = 0.0
 
     def probe(self):
         if self.onvif is None:
@@ -47,6 +55,32 @@ class LiveCamera:
                 self.identity = None
                 self.probe_failed = True
                 self.probe_deadline = time.monotonic() + 2
+
+    def fix_clock(self):
+        """Give the camera this server's time. Without internet access it has no
+        other source and starts from an old date after every power loss."""
+        error = self.onvif.clock_error if self.onvif is not None and self.identity is not None else None
+        if error is None:
+            self.clock = None
+            return
+        if abs(error) <= CLOCK_TOLERANCE_SECONDS:
+            self.clock = "ok"
+            return
+        if time.monotonic() < self.clock_retry:
+            return  # Keep showing the last result; do not repeat a refused command.
+        self.clock = "wrong"
+        try:
+            fixed = self.onvif.set_clock()
+        except OnvifBusy:
+            return  # The camera is moving. Try at the next check.
+        except Exception:
+            fixed = False
+        self.clock = "ok" if fixed else "refused"
+        if fixed:
+            log.info("Camera clock was set from the server (it was off by %.0f seconds).", error)
+        else:
+            self.clock_retry = time.monotonic() + CLOCK_RETRY_SECONDS
+            log.warning("Camera clock is wrong and could not be set; retrying in %s minutes.", CLOCK_RETRY_SECONDS // 60)
 
     def stream_open(self):
         with self.lock:
@@ -99,7 +133,7 @@ class LiveCamera:
         set_cap("auto_tracking", CapabilityState.UNKNOWN, "Tracking settings have not been probed; no toggle is implemented.")
         return CameraStatus(mode="live", connection="online" if viewers and video_seen else "configured",
                             hardware_verified=False, model=self.device_field("model"),
-                            hardware_version=self.device_field("hardware_version"), firmware=self.device_field("firmware"),
+                            hardware_version=self.device_field("hardware_version"), firmware=self.device_field("firmware"), clock=self.clock,
                             capabilities=list(caps.values()),
                             message="Live camera configuration. Playback and ONVIF responses are reported separately; physical controls are not hardware-validated.")
 

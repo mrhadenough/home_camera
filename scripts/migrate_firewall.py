@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 
 from camera_console.connections import PrivateConnections  # noqa: E402
 from camera_console.firewall import CameraFirewall  # noqa: E402
-from camera_console.firewall_migration import DestinationMigration  # noqa: E402
+from camera_console.firewall_migration import DestinationMigration, NothingToMigrate  # noqa: E402
 from camera_console.router_firewall import FirewallError  # noqa: E402
 from camera_console.router_network import private_ipv4  # noqa: E402
 
@@ -64,6 +64,9 @@ def main(argv=None):
         if address != args.to_ip:
             result["warning"] = "Management moved again. This approval only repairs the ORIGINAL target; review a separate migration to the current address afterward."
         print(json.dumps(result, indent=2))
+        return 0
+    except NothingToMigrate:
+        print(f"Nothing to do: no camera rules point at {args.from_ip}. No changes were made.")
         return 0
     except (FirewallError, OSError, ValueError, TypeError, KeyError):
         # Credentials and raw transport failures must not reach logs/output.

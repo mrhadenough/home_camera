@@ -16,6 +16,10 @@ from .router_network import private_ipv4
 SERVICES = {8554: 554, 2020: 2020, 1024: 1024}
 
 
+class NothingToMigrate(FirewallError):
+    """No camera-service rule points at the old address."""
+
+
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
@@ -30,7 +34,7 @@ def service_suffix(rules, camera, source, target, *, require_block=True):
         raise FirewallError("Migration requires the camera Internet block to remain present.")
     matches = [i for i, rule in enumerate(rules[0]) if rule.dst == source and rule.dport in SERVICES]
     if not matches:
-        raise FirewallError("No managed service destination candidates found.")
+        raise NothingToMigrate("No managed service destination candidates found.")
     start = matches[0]
     suffix = rules[0][start:]
     # Never move/copy unrelated rules, including a same-port rule for another host.

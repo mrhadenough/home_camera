@@ -66,10 +66,9 @@ def main() -> None:
         write_private(media_file, gateway_config())
     if not env.exists():
         env.write_text(f"APP_UID={os.getuid()}\nAPP_GID={os.getgid()}\nAPP_ORIGIN=http://localhost:8080\nAPP_ALLOW_INSECURE_HTTP=0\nAPP_DISABLE_AUTH=0\nAPP_USERNAME=admin\nWEB_BIND=127.0.0.1\nWEB_PORT=8080\nCAMERA_MODE=demo\nCAMERA_CONFIG_REVISION=0\n")
-    print("Setup complete. Run: docker compose up --build -d")
+    print("Setup complete. Run: make up")
     print("Open http://localhost:8080 and sign in as the APP_USERNAME in .env (default: admin).")
-    print("After resetting the password, recreate the API to reload secrets and revoke old sessions:")
-    print("  docker compose up -d --force-recreate api")
+    print("To replace a forgotten console password: make reset-password")
 
 
 if __name__ == "__main__":

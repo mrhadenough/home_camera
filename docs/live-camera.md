@@ -17,10 +17,10 @@ make camera-discover             # read-only check, no camera credentials or con
 make camera-connect              # discover, authorize privately once, then start the console
 ```
 
-Read-only discovery uses the router/camera values saved in Settings, or legacy `ESP32_ROUTER_URL`/`CAMERA_IPV4` in `.env` before the first UI save (environment/CLI overrides are still explicit). Without a configured router, connection asks for one router address, not separate RTSP/ONVIF URLs. To inspect another router without saving anything:
+Read-only discovery uses the router/camera values saved in Settings, or legacy `ESP32_ROUTER_URL`/`CAMERA_IPV4` in `.env` before the first UI save (override them with `ARGS`). Without a configured router, connection asks for one router address, not separate RTSP/ONVIF URLs. To inspect another router without saving anything:
 
 ```sh
-python3 scripts/configure_camera.py --discover-only --router-url http://ESP_UPLINK_IP
+make camera-discover ARGS="--discover-only --router-url http://ESP_UPLINK_IP"
 ```
 
 Discovery reads the ESP32's `/mappings` page, resolves device names to camera IPs, and uses the actual STA TCP mapping to camera port 554. Mappings to ports 2020 (ONVIF) and 1024 (Tapo PullPoint) are checked **only for the same camera**. Custom external ports are respected. Multiple cameras require `--camera-ipv4 CAMERA_IP`; ambiguous mappings are not guessed. Normal discovery never scans a subnet, changes firewall rules, forwards ports or sends motor commands. The UI-saved router password (or legacy `.local/secrets/router_password` seed) is used only for the saved router origin; an override pointing elsewhere never inherits that password. That is separate from the Camera Account.
@@ -28,7 +28,7 @@ Discovery reads the ESP32's `/mappings` page, resolves device names to camera IP
 If the router address itself is unreachable, explicitly search the known main-LAN subnet:
 
 ```sh
-python3 scripts/configure_camera.py --scan-network 192.168.1.0/24
+make camera-discover ARGS="--scan-network 192.168.1.0/24"
 ```
 
 This bounded, unauthenticated HTTP scan accepts only RFC1918 IPv4 ranges of `/24`
@@ -57,12 +57,9 @@ The gateway file necessarily contains a credential-bearing RTSP URL; the account
 For direct cameras, unsupported router firmware, or offline manual configuration:
 
 ```sh
-make setup
-python3 scripts/configure_camera.py --manual
+make camera-setup ARGS=--manual
 # Or specify non-secret endpoints directly:
-python3 scripts/configure_camera.py \
-  --rtsp-url rtsp://ESP_UPLINK_IP:8554/stream1 \
-  --onvif-url http://ESP_UPLINK_IP:2020/onvif/device_service
+make camera-setup ARGS="--rtsp-url rtsp://ESP_UPLINK_IP:8554/stream1 --onvif-url http://ESP_UPLINK_IP:2020/onvif/device_service"
 make up
 ```
 
@@ -121,7 +118,9 @@ The gateway shares camera connections across viewers. The API limits simultaneou
 
 ## Pan/tilt safety and limits
 
-ONVIF discovery reads device identity, media/PTZ capabilities, profile, velocity ranges, timeout range and, when available, device UTC time for WS-Security clock alignment. It never sets the clock, moves, calibrates, reboots or changes settings. Discovered service addresses are rewritten onto the configured origin for NAT; unsafe paths, redirects, XML entities and oversized responses are rejected.
+ONVIF discovery reads device identity, media/PTZ capabilities, profile, velocity ranges, timeout range and, when available, device UTC time for WS-Security clock alignment. Discovery itself never moves, calibrates, reboots or changes settings. Discovered service addresses are rewritten onto the configured origin for NAT; unsafe paths, redirects, XML entities and oversized responses are rejected.
+
+A camera without internet access starts from an old date after every power loss, which also spoils the time drawn on its video. Every 30 seconds the server compares the clocks and, if they differ by more than 30 seconds, sets the camera to server time, keeps its time zone and reads the result back. A refusal is retried every 10 minutes. The result is under **Settings → Technical details → Camera clock**. The server's own clock must be correct.
 
 A refresh used to be necessary after transient discovery failure because failures were cached for 30 seconds and the page never retried a valid-but-unavailable response. Failed probes now have a two-second cache; UI recovery continues at a conservative rate after the fast retries, and a server monitor refreshes discovery independently. A busy probe preserves known capability state. Discovery stays separate from movement commands, so a delayed probe cannot queue a move after Stop.
 
@@ -155,7 +154,7 @@ The default pytest suite uses fake camera/gateway/HTTP transports. Optional real
 ```sh
 GO2RTC_BIN=/absolute/path/go2rtc \
 FFMPEG_BIN=/absolute/path/ffmpeg \
-PYTHONPATH=backend .venv/bin/pytest backend/tests/test_media_pipeline.py -q
+uv run --project backend --extra test pytest backend/tests/test_media_pipeline.py -q
 ```
 
 They bind only loopback, generate synthetic H.264 video and AAC/G.711 audio, verify authenticated transport and logout revocation, and decode captured fragments. No real camera is used.

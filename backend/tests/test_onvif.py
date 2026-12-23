@@ -42,7 +42,7 @@ class FakeHTTP:
                 '<tt:XRange><tt:Min>-1</tt:Min><tt:Max>1</tt:Max></tt:XRange>'
                 '<tt:YRange><tt:Min>-1</tt:Min><tt:Max>1</tt:Max></tt:YRange>'
                 '</tt:ContinuousPanTiltVelocitySpace></tt:Spaces></tptz:PTZConfigurationOptions>'),
-            "ContinuousMove": "", "Stop": "",
+            "ContinuousMove": "", "Stop": "", "SetSystemDateAndTime": "",
         }
 
     def exchange(self, path, body, headers, deadline, guard=None):

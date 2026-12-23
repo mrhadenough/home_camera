@@ -12,7 +12,7 @@ Default services:
 
 ## Linux Docker quick start
 
-Install Make, Docker Engine with Compose v2 and Python 3.13+. As your ordinary Linux user (without `sudo`), from the project directory:
+Install Make and Docker Engine with Compose v2. As your ordinary Linux user (without `sudo`), from the project directory:
 
 ```sh
 make up
@@ -21,7 +21,7 @@ docker compose ps
 
 Open **http://localhost:8080** (use `localhost`, not `127.0.0.1`, because origin checks are exact). Sign in as `admin` using the new **console** password chosen in setup. This is unrelated to the Tapo camera/cloud passwords. Do not send passwords in chat.
 
-`make up` always runs `python3 scripts/setup.py` before `docker compose up --build -d`. On the first run, setup prompts for a new console password. Subsequent runs preserve the hash and `.env` and do not prompt unless the hash is missing. If setup fails, Compose is not run. Setup itself does not install dependencies, start Docker or contact the camera; `make up` builds and starts the containers after setup succeeds. For configuration only, use `make setup` (or `python3 scripts/setup.py`).
+`make up` always runs `scripts/setup.py` in Docker before `docker compose up --build -d`. On the first run, setup prompts for a new console password. Subsequent runs preserve the hash and `.env` and do not prompt unless the hash is missing. If setup fails, Compose is not run. Setup itself does not start the console or contact the camera; `make up` builds and starts the containers after setup succeeds. For configuration only, use `make setup`.
 
 Compose is retained to manage the API and web containers, startup health dependencies, secret mounting, persistent storage and networking. Make provides a short entry point; direct `docker compose` commands still work after setup.
 
@@ -38,8 +38,7 @@ These paths are ignored by git and Docker build contexts. Keep them private and 
 Password reset:
 
 ```sh
-python3 scripts/setup.py --reset-password
-docker compose up -d --force-recreate api
+make reset-password
 ```
 
 The API reloads the mounted secret at startup and revokes existing sessions when the console username or hash changes. Sessions otherwise survive restarts and expire after 12 hours. Logout revokes the current session. At most 20 sessions are retained. Login is limited to 10 attempts per minute globally for this single-operator deployment; restarting the API resets this in-memory limit. Do not scale the API or increase its worker count without replacing that limiter.
@@ -47,7 +46,7 @@ The API reloads the mounted secret at startup and revokes existing sessions when
 Stop without deleting data:
 
 ```sh
-make down
+make stop
 ```
 
 ## Network and security boundaries
@@ -114,12 +113,11 @@ Open **Settings**, enter the router address, its password and the local Camera A
 Use two terminals. First run credential setup as above. Backend:
 
 ```sh
-python3 -m venv .venv
-.venv/bin/pip install --require-hashes -r backend/requirements-test.lock
+uv sync --project backend --locked --extra test
 APP_ORIGIN=http://localhost:5173 \
 APP_PASSWORD_HASH_FILE="$PWD/.local/secrets/console_password_hash" \
 APP_DATABASE="$PWD/.local/data/dev.sqlite3" \
-.venv/bin/uvicorn camera_console.app:create_app --factory --app-dir backend \
+uv run --project backend uvicorn camera_console.app:create_app --factory --app-dir backend \
   --host 127.0.0.1 --port 8000 --no-access-log
 ```
 
@@ -136,7 +134,7 @@ Open **http://localhost:5173**; Vite proxies `/api` to the loopback backend. The
 Tests and build:
 
 ```sh
-PYTHONPATH=backend .venv/bin/pytest backend/tests -q
+uv run --project backend --extra test pytest backend/tests -q
 cd frontend
 npm test
 npm run build
@@ -146,7 +144,8 @@ npm audit
 Python dependency audit (install `pip-audit` in a tooling environment):
 
 ```sh
-pip-audit -r backend/requirements.lock --disable-pip
+uv export --project backend --locked --no-emit-project -o /tmp/requirements.txt
+pip-audit -r /tmp/requirements.txt --disable-pip
 ```
 
 ## Next hardware-validation gate

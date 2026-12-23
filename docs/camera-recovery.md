@@ -25,7 +25,7 @@
    station MAC, not the camera/AP MAC. An optional explicit candidate search is:
 
    ```sh
-   python3 scripts/configure_camera.py --scan-network 192.168.1.0/24
+   make camera-discover ARGS="--scan-network 192.168.1.0/24"
    ```
 
    Use the deployment's actual private subnet. This searches only HTTP port 80 on

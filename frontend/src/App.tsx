@@ -172,6 +172,7 @@ function Console({ session, onSignOut, onExpired }: { session: Session; onSignOu
             <Card title="Camera and server"><Diagnostics rows={[
               ['Mode', camera.data ? camera.data.mode === 'live' ? 'Live camera' : 'Demo, no camera' : 'Unavailable'], ['Connection', camera.data?.connection.replaceAll('_', ' ') ?? 'Unavailable'],
               ['Model', camera.data?.model ?? 'Not reported'], ['Hardware version', camera.data?.hardware_version ?? 'Not reported'], ['Firmware', camera.data?.firmware ?? 'Not reported'],
+              ['Camera clock', camera.data?.clock ? { ok: 'Correct', wrong: 'Wrong, being corrected', refused: 'Wrong; the camera refused the new time' }[camera.data.clock] : 'Not checked yet'],
               ['Motion events', subscriptionLabel(events.data?.subscription)], ['Recording on motion', diagnostic(system.data?.recording_armed ? 'Ready' : 'Not active')],
               ['Server', health.data ? 'Running' : health.loading ? 'Checking…' : 'Unavailable'], ['Server version', system.data?.version ?? 'Unavailable'],
             ]} /></Card>

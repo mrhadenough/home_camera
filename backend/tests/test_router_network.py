@@ -178,7 +178,7 @@ def test_runtime_api_routes_camera_and_events_and_keeps_identity_locked(settings
         response = client.put("/api/settings/connections", json={**saved["values"], "router_url": "http://192.168.1.42"},
                               headers={"Origin": ORIGIN, "X-CSRF-Token": session["csrf_token"], "If-Match": str(saved["revision"])})
         assert response.status_code == 409
-        assert "mDNS watcher" in response.json()["detail"]
+        assert "MONITOR=off" in response.json()["detail"]
 
 
 def test_watcher_iso_times_are_normalized_for_public_api(settings):

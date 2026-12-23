@@ -39,7 +39,7 @@ File serving holds an already-validated regular-file inode; symlink swaps/deleti
 
 Enable **Settings → Motion history** and save only when intentionally testing delivery. The existing ONVIF Camera Account/2020 mapping is used; no camera credential or firewall mapping is created. Leave events off while the camera is disabled. Switching off cancels the subscription; switching back on starts a fresh consumer without restarting the API.
 
-One separate bounded client discovers the Events service, creates a PullPoint lease, pulls bounded batches, renews before expiry, and best-effort unsubscribes during shutdown/recovery. If the camera refuses a renewal (seen on this C200C: the subscription dropped every 30 seconds), the client keeps listening and replaces the subscription shortly before it ends. Failures back off from one to thirty seconds. Addresses reported by the camera are rewritten to explicitly configured origins; only validated ONVIF paths/subscription identifiers/reference parameters and the Tapo root subscription form `/event-<digits>_<digits>` are accepted. No redirect, environment proxy, entity expansion or arbitrary browser command channel is added. Device clock alignment is read-only. Event long-poll budgets do not extend motor command limits.
+One separate bounded client discovers the Events service, creates a PullPoint lease, pulls bounded batches, renews before expiry, and best-effort unsubscribes during shutdown/recovery. If the camera refuses a renewal (seen on this C200C: the subscription dropped every 30 seconds), the client keeps listening and replaces the subscription shortly before it ends. Failures back off from one to thirty seconds. Addresses reported by the camera are rewritten to explicitly configured origins; only validated ONVIF paths/subscription identifiers/reference parameters and the Tapo root subscription form `/event-<digits>_<digits>` are accepted. No redirect, environment proxy, entity expansion or arbitrary browser command channel is added. The events client only reads the camera clock; the [server clock check](live-camera.md#pantilt-safety-and-limits) sets it. A clock change can interrupt listening for a few seconds while the subscription is replaced. Event long-poll budgets do not extend motor command limits.
 
 `GET /api/events` reports subscription health independently of video connectivity and returns persisted server-received notifications. Known standard motion topics with recognized boolean data become active/inactive. Unknown topics/values stay `other`/`unknown`; generic events are never presented as person detection, object coordinates or tracking status. Duplicate notifications with the same topic, camera timestamp and state are coalesced **within one subscription**, not across reconnects: a rebooted camera may repeat old clock values. Existing history is migrated without deletion; the internal lease identifier is not exposed by the API. At most 1000 notifications are retained, and the API returns the newest 100. Without a usable camera timestamp, notifications remain individually recorded.
 
@@ -75,10 +75,10 @@ This trigger is generic motion, not person recognition. It does not send PTZ com
 ## Offline verification
 
 ```sh
-.venv/bin/python -m pytest backend/tests/test_recordings.py backend/tests/test_events.py -q
-FFMPEG_BIN=/absolute/path/ffmpeg .venv/bin/python -m pytest backend/tests/test_recordings.py -q
+uv run --project backend --extra test pytest backend/tests/test_recordings.py backend/tests/test_events.py -q
+FFMPEG_BIN=/absolute/path/ffmpeg uv run --project backend --extra test pytest backend/tests/test_recordings.py -q
 GO2RTC_BIN=/absolute/path/go2rtc FFMPEG_BIN=/absolute/path/ffmpeg \
-  .venv/bin/python -m pytest backend/tests/test_media_pipeline.py -q
+  uv run --project backend --extra test pytest backend/tests/test_media_pipeline.py -q
 cd frontend && npm test && npm run build
 ```
 
