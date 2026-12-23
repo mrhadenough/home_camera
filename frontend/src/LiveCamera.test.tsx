@@ -14,8 +14,7 @@ beforeEach(() => {
 })
 function open(value: Camera = liveCamera) {
   const expired = vi.fn()
-  const refresh = vi.fn()
-  return { ...render(<LiveCamera camera={value} session={session} onExpired={expired} onRefresh={refresh} />), expired, refresh }
+  return { ...render(<LiveCamera camera={value} session={session} onExpired={expired} />), expired }
 }
 function negotiate() {
   act(() => { MockMediaSource.instances.at(-1)!.open(); MockSocket.instances.at(-1)!.negotiate() })
@@ -29,8 +28,7 @@ function playFrames() {
 const panels = [
   { trigger: 'Pan & tilt controls', title: 'Pan & tilt', close: 'Close pan & tilt' },
   { trigger: 'Recording controls', title: 'Recording controls', close: 'Close recording controls' },
-  { trigger: 'Digital zoom controls', title: 'Digital zoom', close: 'Close digital zoom' },
-  { trigger: 'More controls', title: 'More controls', close: 'Close more controls' },
+  { trigger: 'More controls', title: 'More', close: 'Close more' },
 ]
 
 describe('live camera view', () => {
@@ -45,11 +43,10 @@ describe('live camera view', () => {
       expect(panel).toHaveAttribute('hidden')
       expect(panel).not.toBeVisible()
     }
-    for (const name of ['Tilt up', 'Pan left', 'Pan right', 'Tilt down', 'Stop', 'Start recording', 'Auto tracking', 'Refresh camera']) {
+    for (const name of ['Tilt up', 'Pan left', 'Pan right', 'Tilt down', 'Stop', 'Start recording', '2×']) {
       expect(screen.queryByRole('button', { name })).not.toBeInTheDocument()
     }
     expect(screen.queryByRole('combobox', { name: 'Step duration' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('combobox', { name: 'Browser digital zoom' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Snapshot' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Audio' })).toBeDisabled()
     expect(fetchMock).not.toHaveBeenCalled()
@@ -200,7 +197,7 @@ describe('live camera view', () => {
     await user.click(trigger)
     expect(screen.getByRole('button', { name: 'Pan left' })).toBeDisabled()
     expect(screen.getByRole('combobox', { name: 'Step duration' })).toBeDisabled()
-    await user.click(screen.getByRole('button', { name: 'Digital zoom controls' }))
+    await user.click(screen.getByRole('button', { name: 'More controls' }))
     expect(screen.getByRole('alert')).toHaveTextContent('Movement status is uncertain')
     const stop = screen.getByRole('button', { name: 'Stop' })
     expect(stop).toBeEnabled()
@@ -229,18 +226,16 @@ describe('live camera view', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
-  it('keeps demo camera-free and refreshes diagnostics only when explicitly requested', async () => {
+  it('keeps demo camera-free and leaves diagnostics out of the live view', async () => {
     const user = userEvent.setup()
-    const { refresh } = open(camera)
+    open(camera)
     expect(MockSocket.instances).toHaveLength(0)
     expect(document.querySelector('video, canvas')).toBeNull()
     await user.click(screen.getByRole('button', { name: 'More controls' }))
-    expect(screen.getAllByText('Unknown')).toHaveLength(7)
+    expect(screen.queryByText(/capabilities|diagnostics|connection details/i)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '2×' })).toBeDisabled()
     await user.click(screen.getByRole('button', { name: 'Pan & tilt controls' }))
     expect(screen.getByRole('button', { name: 'Stop' })).toBeDisabled()
-    await user.click(screen.getByRole('button', { name: 'More controls' }))
-    await user.click(screen.getByRole('button', { name: 'Refresh camera' }))
-    expect(refresh).toHaveBeenCalledOnce()
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
@@ -262,7 +257,7 @@ describe('live camera view', () => {
     expect(screen.getByRole('button', { name: 'Snapshot' })).toBeDisabled()
   })
 
-  it('only enables explicit unmute/mute after audio negotiation; recording/tracking remain disabled', async () => {
+  it('only enables explicit unmute/mute after audio negotiation; recording stays disabled', async () => {
     const user = userEvent.setup()
     open({ ...liveCamera, capabilities: liveCamera.capabilities.map(cap => ({ ...cap, state: 'supported' })) })
     expect(screen.getByRole('button', { name: 'Audio' })).toBeDisabled()
@@ -274,8 +269,6 @@ describe('live camera view', () => {
     expect(video.muted).toBe(true)
     await user.click(screen.getByRole('button', { name: 'Recording controls' }))
     expect(screen.getByRole('button', { name: 'Start recording' })).toBeDisabled()
-    await user.click(screen.getByRole('button', { name: 'More controls' }))
-    expect(screen.getByRole('button', { name: 'Auto tracking' })).toBeDisabled()
   })
 
   it('captures only a playing video frame as a local JPEG blob download', async () => {
@@ -314,23 +307,27 @@ describe('live camera view', () => {
     expect(URL.createObjectURL).toHaveBeenCalledTimes(1)
   })
 
-  it('sanitizes stream errors, manually reconnects, and cleans up old resources', async () => {
-    const user = userEvent.setup()
+  it('sanitizes stream errors, reconnects by itself, and cleans up old resources', () => {
+    vi.useFakeTimers()
+    try {
     const { unmount } = open()
     const old = MockSocket.instances[0]
     act(() => old.message(JSON.stringify({ type: 'error', value: 'rtsp://user:password@private' })))
     expect(screen.getByRole('status')).toHaveTextContent('Offline')
     expect(document.body).not.toHaveTextContent('password')
     expect(old.close).toHaveBeenCalledOnce()
-    await user.click(screen.getByRole('button', { name: 'More controls' }))
-    await user.click(screen.getByRole('button', { name: 'Reconnect video' }))
+    expect(screen.getByText(/Reconnecting automatically/)).toBeVisible()
+    expect(screen.queryByRole('button', { name: /Reconnect|Play/ })).not.toBeInTheDocument()
+    act(() => { vi.advanceTimersByTime(1000) })
     expect(MockSocket.instances).toHaveLength(2)
     expect(screen.getByRole('status')).toHaveTextContent('Connecting')
+    expect(screen.queryByText(/Reconnecting automatically/)).not.toBeInTheDocument()
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:test-1')
     const current = MockSocket.instances[1]
     unmount()
     expect(current.close).toHaveBeenCalledOnce()
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:test-2')
+    } finally { vi.useRealTimers() }
   })
 
   it.each([4401, 4403, 1011])('distinguishes stream close %i and expires the session only for 4401', code => {
@@ -421,24 +418,24 @@ describe('live camera view', () => {
   it('uses fixed CSS zoom classes only while playing, resets on reconnect and snapshots full-frame without camera requests', async () => {
     const user = userEvent.setup()
     open(); negotiate()
-    await user.click(screen.getByRole('button', { name: 'Digital zoom controls' }))
-    const zoom = screen.getByLabelText('Browser digital zoom')
-    expect(zoom).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'More controls' }))
+    const zoom = (level: string) => screen.getByRole('button', { name: `${level}×` })
+    expect(zoom('2')).toBeDisabled()
     const video = playFrames()
     for (const [value, className] of [['1.5', 'zoom-1-5'], ['2', 'zoom-2'], ['3', 'zoom-3'], ['1', 'zoom-1']]) {
-      await user.selectOptions(zoom, value)
+      await user.click(zoom(value))
+      expect(zoom(value)).toHaveAttribute('aria-pressed', 'true')
       expect(video).toHaveClass(className)
     }
     expect(video.parentElement).toHaveClass('video-clip')
-    expect(screen.getByRole('button', { name: 'Snapshot' })).toHaveAccessibleDescription(/full, unzoomed/)
+    expect(screen.getByRole('button', { name: 'Snapshot' })).toHaveAccessibleDescription(/full picture/)
     expect(document.querySelector('[style]')).toBeNull()
     expect(fetchMock).not.toHaveBeenCalled()
-    await user.selectOptions(zoom, '3')
-    await user.click(screen.getByRole('button', { name: 'More controls' }))
-    await user.click(screen.getByRole('button', { name: 'Reconnect video' }))
-    await user.click(screen.getByRole('button', { name: 'Digital zoom controls' }))
-    expect(zoom).toHaveValue('1')
-    expect(zoom).toBeDisabled()
+    await user.click(zoom('3'))
+    act(() => MockSocket.instances[0].onclose?.({ code: 1006 }))
+    expect(zoom('3')).toBeDisabled()
+    await waitFor(() => expect(MockSocket.instances).toHaveLength(2), { timeout: 2000 })
+    expect(zoom('1')).toHaveAttribute('aria-pressed', 'true')
     expect(video).toHaveClass('zoom-1')
   })
 })
@@ -459,7 +456,7 @@ describe('bounded read-only video recovery', () => {
   function fail() { act(() => MockSocket.instances.at(-1)!.onclose?.({ code: 1006 })) }
 
   it('recovers a post-playing stall automatically, muted, without camera actions or diagnostic refreshes', () => {
-    const { refresh } = open(); negotiate()
+    open(); negotiate()
     const video = playFrames()
     fireEvent.click(screen.getByRole('button', { name: 'Unmute' }))
     expect(video.muted).toBe(false)
@@ -481,7 +478,6 @@ describe('bounded read-only video recovery', () => {
     expect(screen.getByRole('status')).toHaveTextContent(/^Live$/)
     expect(screen.getByRole('button', { name: 'Unmute' })).toHaveAttribute('aria-pressed', 'false')
     expect(fetchMock).not.toHaveBeenCalled()
-    expect(refresh).not.toHaveBeenCalled()
   })
 
   it('uses fast retries then keeps recovering slowly without browser events resetting the rate', () => {
@@ -504,11 +500,6 @@ describe('bounded read-only video recovery', () => {
     expect(MockSocket.instances).toHaveLength(5)
     advance(1)
     expect(MockSocket.instances).toHaveLength(6)
-    fireEvent.click(screen.getByRole('button', { name: 'More controls' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Reconnect video' }))
-    expect(MockSocket.instances).toHaveLength(7)
-    fail(); advance(1000)
-    expect(MockSocket.instances).toHaveLength(8)
   })
 
   it('does not replenish fast retries for briefly playing connections', () => {
@@ -590,7 +581,7 @@ describe('bounded read-only video recovery', () => {
     expect(MockSocket.instances).toHaveLength(1)
   })
 
-  it('does not override a deliberate pause on data, browser restore, or transport failure; manual retry remains', () => {
+  it('does not override a deliberate pause on data, browser restore, or transport failure; Play restarts it', () => {
     open(); negotiate()
     const video = playFrames()
     video.pause(); fireEvent.pause(video)
@@ -603,9 +594,31 @@ describe('bounded read-only video recovery', () => {
     fail(); network(false); network(true); visibility(true); visibility(false); advance(60000)
     expect(MockSocket.instances).toHaveLength(1)
     expect(vi.getTimerCount()).toBe(0)
-    fireEvent.click(screen.getByRole('button', { name: 'More controls' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Reconnect video' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }))
     expect(MockSocket.instances).toHaveLength(2)
+    expect(screen.queryByRole('button', { name: 'Play' })).not.toBeInTheDocument()
+  })
+
+  it('resumes a paused but healthy stream in place', () => {
+    open(); negotiate()
+    const video = playFrames()
+    video.pause(); fireEvent.pause(video)
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }))
+    fireEvent.play(video); playFrames()
+    expect(screen.getByRole('status')).toHaveTextContent(/^Live$/)
+    expect(screen.queryByRole('button', { name: 'Play' })).not.toBeInTheDocument()
+    expect(MockSocket.instances).toHaveLength(1)
+  })
+
+  it.each([['NotAllowedError', true], ['AbortError', false]])('offers Play after %s: %s', async (name, offered) => {
+    open(); negotiate()
+    const video = screen.getByLabelText('Configured camera stream') as HTMLVideoElement
+    Object.defineProperty(video, 'paused', { configurable: true, value: true })
+    vi.mocked(video.play).mockRejectedValueOnce(new DOMException('', name))
+    MockMediaSource.instances[0].source.endTime = 10
+    await act(async () => { MockSocket.instances[0].message(new ArrayBuffer(16)); MockMediaSource.instances[0].source.complete() })
+    expect(!!screen.queryByRole('button', { name: 'Play' })).toBe(offered)
+    if (offered) { advance(60000); expect(MockSocket.instances).toHaveLength(1) } // Waits for the tap, no retry loop.
   })
 
   it.each([4401, 4403, 'unsupported'] as const)('never reconnects terminal state %s, including after an automatic attempt', reason => {
@@ -617,8 +630,7 @@ describe('bounded read-only video recovery', () => {
     expect(MockSocket.instances).toHaveLength(2)
     expect(expired).toHaveBeenCalledTimes(reason === 4401 ? 1 : 0)
     expect(vi.getTimerCount()).toBe(0)
-    fireEvent.click(screen.getByRole('button', { name: 'More controls' }))
-    expect(screen.getByRole('button', { name: 'Reconnect video' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Play' })).not.toBeInTheDocument()
   })
 
   it('never retries an unsupported browser on restore events', () => {
@@ -644,7 +656,7 @@ describe('bounded read-only video recovery', () => {
   it('leaves pending PTZ and recording actions mounted and locked, never replaying either during recovery', async () => {
     const requests = vi.fn<typeof fetch>((_url, init) => init?.method === 'POST' ? new Promise(() => {}) : Promise.resolve(response(recordingStatus)))
     vi.stubGlobal('fetch', requests)
-    const { refresh } = open()
+    open()
     await act(async () => {})
     fireEvent.click(screen.getByRole('button', { name: 'Pan & tilt controls' }))
     fireEvent.click(screen.getByRole('button', { name: 'Pan left' }))
@@ -654,7 +666,6 @@ describe('bounded read-only video recovery', () => {
     for (const delay of [1000, 2000, 4000]) { fail(); advance(delay) }
     network(false); network(true); visibility(true); visibility(false)
     expect(requests).toHaveBeenCalledTimes(3)
-    expect(refresh).not.toHaveBeenCalled()
     expect(screen.getByRole('button', { name: 'Start recording' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Refresh recording status' })).toBeDisabled()
     fireEvent.click(screen.getByRole('button', { name: 'Pan & tilt controls' }))

@@ -1,7 +1,6 @@
 import { render, screen } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import EventHistory from './EventHistory'
+import EventHistory, { motions } from './EventHistory'
 import { api } from './api'
 import type { CameraEvent, Events } from './api'
 import { response } from './test-fixtures'
@@ -10,30 +9,22 @@ const event: CameraEvent = { id: 'a'.repeat(32), kind: 'motion', state: 'active'
 const data: Events = { items: [event], subscription: 'subscribed', last_event_at: event.received_at }
 
 describe('native event history', () => {
-  it('labels actual subscription health and source without assuming clips or tracking', async () => {
-    const user = userEvent.setup(), refresh = vi.fn()
-    render(<EventHistory data={{ ...data, items: [event, { ...event, id: 'b'.repeat(32), kind: 'other', state: 'unknown', topic: 'OtherTopic' }] }} loading={false} onRefresh={refresh} />)
-    expect(screen.getByText('Subscribed')).toBeInTheDocument()
-    expect(screen.getByText('Motion · active')).toBeInTheDocument()
-    expect(screen.getByText('Other topic · unknown')).toBeInTheDocument()
-    expect(screen.getByText(/Events do not arm recording or move the camera/)).toBeInTheDocument()
-    await user.selectOptions(screen.getByLabelText('Event kind'), 'motion')
-    expect(screen.queryByText('Other topic · unknown')).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Refresh events' }))
-    expect(refresh).toHaveBeenCalledOnce()
+  it('groups repeated camera notifications into one motion and leaves other topics out', () => {
+    const at = (offset: number, state: CameraEvent['state'], extra = {}): CameraEvent => ({ ...event, id: offset.toString(16).padStart(32, '0'), received_at: event.received_at + offset, state, ...extra })
+    const items = [at(65, 'inactive'), at(60, 'active'), at(30, 'unknown', { kind: 'other', topic: 'OtherTopic' }), at(4, 'inactive'), at(2, 'active'), at(1, 'active'), at(0, 'active')]
+    expect(motions(items).map(m => [m.start - event.received_at, m.end - event.received_at])).toEqual([[60, 65], [0, 4]])
+    render(<EventHistory data={{ ...data, items }} loading={false} />)
+    expect(screen.getByText('Motion log (2)')).toBeInTheDocument()
+    expect(document.body).not.toHaveTextContent('OtherTopic')
   })
 
-  it('retains previous notifications during subscription loss and never renders raw server errors', () => {
-    render(<EventHistory data={{ ...data, subscription: 'unavailable', message: 'secret camera response' }} loading={false} onRefresh={vi.fn()} />)
-    expect(screen.getByText('Unavailable')).toBeInTheDocument()
-    expect(screen.getByText('Motion · active')).toBeInTheDocument()
-    expect(document.body).not.toHaveTextContent('secret')
+  it('does not count a lone inactive notification as motion', () => {
+    expect(motions([{ ...event, state: 'inactive' }])).toEqual([])
   })
 
-  it.each(['not_configured', 'connecting', 'subscribed', 'unavailable'] as const)('shows a truthful empty %s state', subscription => {
-    render(<EventHistory data={{ items: [], subscription }} loading={false} onRefresh={vi.fn()} />)
-    expect(screen.getByText('No events to show')).toBeInTheDocument()
-    expect(screen.queryByText('Motion · active')).not.toBeInTheDocument()
+  it.each([['not_configured', 'Motion detection is off.'], ['connecting', 'No motion seen yet.'], ['subscribed', 'No motion seen yet.']] as const)('explains an empty %s log', (subscription, text) => {
+    render(<EventHistory data={{ items: [], subscription }} loading={false} />)
+    expect(screen.getByText(text)).toBeInTheDocument()
   })
 
   it.each([
@@ -52,23 +43,6 @@ describe('native event history', () => {
     await expect(api.events()).resolves.toEqual({ items: [], subscription: 'not_configured' })
     fetch.mockResolvedValueOnce(response({ ...data, items: [event, event] }))
     await expect(api.events()).rejects.toThrow('does not match')
-  })
-
-  it('distinguishes armed but disconnected motion recording from ready storage', () => {
-    render(<EventHistory data={{ ...data, subscription: 'unavailable', motion_recording: { enabled: true, listening: false, last_result: null } }} loading={false} onRefresh={vi.fn()} />)
-    expect(screen.getByText('Motion clips: Armed, but not listening')).toBeInTheDocument()
-    expect(screen.getByText(/Previous notifications are history/)).toBeInTheDocument()
-    expect(screen.getByText('Motion · active')).toBeInTheDocument()
-    expect(screen.getByText(/No motion clip trigger/)).toBeInTheDocument()
-  })
-
-  it.each([
-    ['started', 'Clip start requested'], ['busy', 'another clip was active'],
-    ['unavailable', 'the recorder was unavailable'], ['disabled', 'recording was disabled'],
-  ] as const)('shows a safe last motion trigger result: %s', (last_result, label) => {
-    render(<EventHistory data={{ ...data, motion_recording: { enabled: true, listening: true, last_result } }} loading={false} onRefresh={vi.fn()} />)
-    expect(screen.getByText('Motion clips: Listening for motion')).toBeInTheDocument()
-    expect(screen.getByText(new RegExp(label))).toBeInTheDocument()
   })
 
   it.each([

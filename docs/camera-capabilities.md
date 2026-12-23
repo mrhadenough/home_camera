@@ -41,6 +41,8 @@ The C200C V5 documentation confirms built-in detection and tracking [2]. Receivi
 
 `pytapo.getAutoTrackTarget()` and `setAutoTrackTarget(enabled)` wrap `getTargetTrackConfig` / `setTargetTrackConfig` [6]. Their existence is evidence of an integration route, not proof of C200C support. Reading a tracking-enable setting also does not tell us that a target is currently being tracked.
 
+**Checked 2026-12-23 for this camera (hardware 5.0, firmware 1.5.7), from pytapo source and read-only port checks; not tried on the camera.** ONVIF does not offer tracking. The local Tapo API does: `setTargetTrackConfig` with `{"target_track": {"target_track_info": {"enabled": "on"}}}` on camera TCP 443. Two things are missing: the ESP32 has no forward to 443, and pytapo documents that C200 5.0 on newer firmware (seen on 1.4.6) rejects the Camera Account there and needs a SPAKE2+ login with the **TP-Link account password**. Failed logins count towards a temporary camera lockout.
+
 `pytapo.getEvents(startTime, endTime)` queries events in a time interval [6]. Do not use it as an assumed real-time notification channel; start with ONVIF subscriptions for live motion triggers. Handle subscription renewal and reconnects. If unavailable, explicitly offer server-side motion analysis, not a fake native motion status.
 
 ## Credentials and local connectivity

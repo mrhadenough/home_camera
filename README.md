@@ -51,7 +51,7 @@ This explicitly trusts `esp32-nat-router.local` and installs/enables a restartin
 
 For storage limits, native event history and opt-in motion clips, see [recording/events setup and acceptance](docs/recordings-events.md). For the PTZ failure and native motor research, see [movement investigation](docs/ptz-research.md). Do not flash replacement firmware or run calibration to test motor sound automatically.
 
-The compact **Live** toolbar provides icon buttons for pan/tilt, snapshots, audio, recording, zoom and extra controls. The four-arrow icon opens the movement pad; one small panel opens at a time outside the video. Mobile portrait panels stay below the stream, while short landscape and desktop layouts dock them beside it. **History** contains recordings/events and **Settings** manages persistent feature switches. Technical diagnostics and recording limits expand on demand. Camera diagnostics, event initialization and firewall health recover/check automatically while the API runs; video keeps reconnecting slowly after long outages. Commands are never replayed automatically.
+The **Live** toolbar has pan/tilt, snapshot, audio, recording and **More** (zoom). One small panel opens at a time outside the video. Video reconnects by itself; a **Play** button appears on the picture only if the browser or phone paused it. **History** contains recordings/events and **Settings** manages persistent feature switches. Technical diagnostics and recording limits expand on demand. Camera diagnostics, event initialization and firewall health recover/check automatically while the API runs; video keeps reconnecting slowly after long outages. Commands are never replayed automatically.
 
 ## Read first
 
@@ -67,6 +67,24 @@ The compact **Live** toolbar provides icon buttons for pan/tilt, snapshots, audi
 - Whether access is LAN-only or also needed over a VPN.
 
 Do **not** put camera passwords, Tapo account credentials, or private camera URLs in this repository. A dedicated local **Camera Account**, created in the Tapo app, is used for RTSP/ONVIF; it is different from the TP-Link/Tapo cloud account.
+
+## Capabilities
+
+What this console does with a Tapo C200C. The web UI shows a control as disabled when the camera does not offer it.
+
+| Capability | Status | Notes |
+| --- | --- | --- |
+| Live video | Supported | H.264 over RTSP, up to 1080p |
+| Listen to audio | Supported | Starts muted; converted for browsers by default |
+| Pan and tilt | Supported | Short steps with automatic Stop; needs the TCP 2020 forward |
+| Snapshot | Supported | Saves the full picture from the browser, ignoring zoom |
+| Digital zoom | Supported | 1–3× in the browser; the camera has no optical zoom |
+| Manual recording | Supported | Saved on the server with retention limits |
+| Motion events and motion clips | Supported, off by default | Needs the TCP 1024 forward |
+| Auto tracking, person detection | Tapo app only | Turn on in the Tapo app; the camera does it by itself |
+| Two-way talk, camera microSD history | Not supported | |
+
+Research and evidence: [camera capabilities](docs/camera-capabilities.md). Live connection details, model and firmware are under **Settings → Technical details**.
 
 ## Main compatibility caveat
 

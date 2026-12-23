@@ -457,6 +457,89 @@ def test_motion_edges_not_history_duplicates_or_initialization(settings, account
     events.stop()
 
 
+class RefusesRenew(FakeClient):
+    """Camera with 60 s leases that never renews; time advances one second per pull."""
+    def __init__(self, stop_after, extend=False):
+        super().__init__()
+        self.now, self.stop_after, self.extend = 0.0, stop_after, extend
+        self.states, self.payloads = [], {}
+
+    def request(self, path, namespace, action, *args, **kwargs):
+        if action == "Renew":
+            self.calls.append((action, path, None))
+            raise OnvifUnavailable("secret fault")
+        if action != "PullMessages":
+            return super().request(path, namespace, action, *args, **kwargs)
+        self.calls.append((action, path, None))
+        self.now += 1
+        self.states.append(self.service.state)
+        if self.now >= self.stop_after:
+            self.service.wake.set()
+        lease_text = ('<tev:CurrentTime>2026-01-01T00:00:00Z</tev:CurrentTime><tev:TerminationTime>2026-01-01T00:01:00Z</tev:TerminationTime>'
+                      if self.extend else '')
+        return xml(lease_text + self.payloads.get(self.now, ''))
+
+
+def run_refusing(settings, account, monkeypatch, client):
+    result = Events(settings, account, client)
+    client.service = result
+    calls = []
+    result.on_motion = lambda: calls.append(client.now) or "started"
+    run = result._run
+    monkeypatch.setattr(result, "_run", lambda: None)
+    result.start()
+    result.thread.join(1)
+    waits = []
+    monkeypatch.setattr(result.wake, "wait", lambda seconds=None: waits.append(seconds) or result.wake.is_set())
+    monkeypatch.setattr("camera_console.events.time", SimpleNamespace(monotonic=lambda: client.now, time=lambda: client.now))
+    run()
+    return result, calls, waits
+
+
+def test_refused_renewal_keeps_listening_and_replaces_the_subscription_without_an_outage(settings, account, monkeypatch):
+    settings.motion_recording_enabled = True
+    client = RefusesRenew(stop_after=150)
+    # Idle in the first lease; motion begins during the replacement and is only
+    # reported as the new subscription's initial state.
+    client.payloads = {10: notice(value="false"), 56: notice(operation="Initialized")}
+    result, calls, waits = run_refusing(settings, account, monkeypatch, client)
+    actions = [action for action, _, _ in client.calls]
+    assert actions.count("Renew") == 1
+    assert actions.count("CreatePullPointSubscription") == 3
+    assert actions.count("Unsubscribe") == 3
+    assert set(client.states) == {"subscribed"}
+    assert set(waits) == {0.1} or set(waits) == {0.1, 1}  # The final stop may back off once.
+    assert waits.count(1) <= 1
+    assert calls == [56]
+
+
+def test_pulls_that_extend_the_lease_need_no_replacement(settings, account, monkeypatch):
+    client = RefusesRenew(stop_after=200, extend=True)
+    run_refusing(settings, account, monkeypatch, client)
+    assert [action for action, _, _ in client.calls].count("CreatePullPointSubscription") == 1
+
+
+@pytest.mark.parametrize("operation", [None, "", "Initialized"])
+def test_motion_records_when_the_camera_does_not_label_changes(settings, account, monkeypatch, operation):
+    settings.motion_recording_enabled = True
+    events, _ = service(settings, account, monkeypatch)
+    calls = []
+    events.on_motion = lambda: calls.append('trigger') or 'started'
+    def save(value):
+        text = notice(value=value, operation=operation or '')
+        batch = normalize(xml(text if operation is not None else text.replace(' PropertyOperation=""', '')))
+        for event in batch:
+            event['device_at'] = None
+        events._save(batch)
+    save('false')
+    assert calls == []
+    save('true'); save('true')
+    assert calls == ['trigger']
+    save('false'); save('true')
+    assert calls == ['trigger', 'trigger']
+    events.stop()
+
+
 def test_motion_default_off(settings, account, monkeypatch):
     events, client = service(settings, account, monkeypatch)
     calls = []

@@ -5,6 +5,7 @@ import type { Session } from './api'
 import CameraInternet from './CameraInternet'
 import LiveCamera from './LiveCamera'
 import RecordingHistory from './RecordingHistory'
+import MotionRecording from './MotionRecording'
 import { RecordingStorage } from './ManualRecording'
 import EventHistory, { subscriptionLabel } from './EventHistory'
 import FeatureSettings from './FeatureSettings'
@@ -148,13 +149,15 @@ function Console({ session, onSignOut, onExpired }: { session: Session; onSignOu
   return <div className={`app-shell page-${page.toLowerCase()}`}><a className="skip-link" href="#main">Skip to content</a>
     <header className="app-header"><Brand /><nav aria-label="Main navigation">{(['Live', 'History', 'Settings'] as Page[]).map(item => <button key={item} aria-label={item} aria-describedby={item === 'Settings' && needsAttention ? 'settings-attention' : undefined} title={item} aria-current={page === item ? 'page' : undefined} onClick={() => navigate(item)}><Icon name={item} size={18} /><span>{item}</span>{item === 'Settings' && needsAttention && <span id="settings-attention" className="settings-badge" role="img" aria-label="Settings need attention">!</span>}</button>)}</nav><button className="text-button" onClick={logout} disabled={logoutBusy}>{logoutBusy ? 'Ending session…' : session.auth_disabled ? 'End session' : 'Sign out'}</button></header>
     <div className="main-shell">
-      <main id="main" className="content"><div className={page === 'Live' ? 'sr-only' : 'page-heading'}><div><h1 tabIndex={-1} ref={heading}>{page === 'Live' ? 'Camera' : page === 'History' ? 'History' : 'Settings'}</h1>{page !== 'Live' && <p className="muted">{page === 'History' ? 'Recordings and motion events.' : 'Your camera and what it does.'}</p>}</div></div>
+      <main id="main" className="content"><div className={page === 'Live' ? 'sr-only' : 'page-heading'}><div><h1 tabIndex={-1} ref={heading}>{page === 'Live' ? 'Camera' : page === 'History' ? 'History' : 'Settings'}</h1>{page !== 'Live' && <p className="muted">{page === 'History' ? 'Clips saved on your server.' : 'Your camera and what it does.'}</p>}</div></div>
         {session.auth_disabled && <div role="alert" className="error-message auth-warning"><details><summary><strong>Console login is disabled.</strong> Network access grants camera & firewall control.</summary><p>Anyone who can reach this console can view/control the camera and change firewall rules. Restrict access to your trusted local/Tailscale network.</p></details></div>}
         {logoutError && <p role="alert" className="error-message">Sign out failed: {logoutError} You are still signed in.</p>}
         {page !== 'Live' && resources.filter(([, r]) => r.error).map(([name, r]) => <div role="alert" className="resource-error" key={name}><div><strong>{name} unavailable</strong><p>{r.error}</p></div><button onClick={r.retry}>Retry {name.toLowerCase()}</button></div>)}
-        {page === 'Live' && <LiveCamera camera={camera.data} session={session} onExpired={onExpired} onRefresh={camera.retry} refreshing={camera.loading} diagnostics={liveDiagnostics} onSettings={() => navigate('Settings')} />}
-        {page === 'History' && <div className="history-grid"><RecordingHistory data={recordings.data} loading={recordings.loading} error={recordings.error} onRefresh={recordings.retry} session={session} onExpired={onExpired} />
-          <EventHistory data={events.data} loading={events.loading} onRefresh={events.retry} /></div>}
+        {page === 'Live' && <LiveCamera camera={camera.data} session={session} onExpired={onExpired} diagnostics={liveDiagnostics} onSettings={() => navigate('Settings')} />}
+        {page === 'History' && <div className="settings-stack">
+          <MotionRecording session={session} events={events.data} onExpired={onExpired} onSaved={() => { events.retry(); system.retry() }} />
+          <RecordingHistory data={recordings.data} loading={recordings.loading} error={recordings.error} onRefresh={() => { recordings.retry(); events.retry() }} session={session} onExpired={onExpired} />
+          <EventHistory data={events.data} loading={events.loading} /></div>}
         {page === 'Settings' && <div className="settings-stack">
           <CameraSetup session={session} onExpired={onExpired} data={connectionStatus.data} loading={connectionStatus.loading} error={connectionStatus.error} onRefresh={connectionStatus.retry} onSaved={saved} />
           <FeatureSettings key={`features-${settingsRevision}`} session={session} onExpired={onExpired} onSaved={() => { events.retry(); system.retry() }} />
@@ -167,6 +170,7 @@ function Console({ session, onSignOut, onExpired }: { session: Session; onSignOu
               ['Motion event address', connectionStatus.data?.discovered?.onvif_events_origin || 'Not found'],
             ]} /></Card>
             <Card title="Camera and server"><Diagnostics rows={[
+              ['Mode', camera.data ? camera.data.mode === 'live' ? 'Live camera' : 'Demo, no camera' : 'Unavailable'], ['Connection', camera.data?.connection.replaceAll('_', ' ') ?? 'Unavailable'],
               ['Model', camera.data?.model ?? 'Not reported'], ['Hardware version', camera.data?.hardware_version ?? 'Not reported'], ['Firmware', camera.data?.firmware ?? 'Not reported'],
               ['Motion events', subscriptionLabel(events.data?.subscription)], ['Recording on motion', diagnostic(system.data?.recording_armed ? 'Ready' : 'Not active')],
               ['Server', health.data ? 'Running' : health.loading ? 'Checking…' : 'Unavailable'], ['Server version', system.data?.version ?? 'Unavailable'],

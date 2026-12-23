@@ -166,7 +166,8 @@ def normalize(response, secrets=()):
                     state = "inactive"
         events.append({"id": uuid.uuid4().hex, "kind": "motion" if motion else "other", "state": state,
                        "topic": topic, "received_at": received, "device_at": device_at,
-                       "trigger": message is not None and message.get("PropertyOperation") == "Changed"})
+                       # The attribute is optional in ONVIF; without it a message reports a change.
+                       "trigger": message is not None and message.get("PropertyOperation") in {None, "", "Changed"}})
     return events
 
 
@@ -188,6 +189,9 @@ class Events:
         self.motion_enabled = bool(getattr(settings, "motion_recording_enabled", False))
         self.last_motion_result = None
         self.motion_topics = set()
+        self.idle_topics = set()  # Reported inactive during this subscription.
+        self.renewable = True  # Until this camera refuses a Renew.
+        self.rollover = False  # Planned replacement of an expiring subscription.
         # Camera clocks can reset on reboot; deduplicate within a subscription,
         # not forever against timestamps retained from a previous connection.
         self.subscription_id = uuid.uuid4().hex
@@ -238,6 +242,7 @@ class Events:
                 self.wake.clear()
                 if not self.enabled:
                     self.motion_topics.clear()
+                    self.idle_topics.clear()
                     self.last_motion_result = None
                 self.enabled = True
                 # Arm before spawning so the first Changed notification is not lost.
@@ -319,10 +324,15 @@ class Events:
             topic = event["topic"]
             if event["state"] == "inactive":
                 self.motion_topics.discard(topic)
+                self.idle_topics.add(topic)
             elif event["state"] == "active":
                 rising = topic not in self.motion_topics
                 self.motion_topics.add(topic)
-                if rising and event.get("trigger") and self.enabled and self.motion_enabled and self.on_motion:
+                # Inactive then active within one subscription is real motion even if
+                # the camera labels every message Initialized.
+                changed = event.get("trigger") or topic in self.idle_topics
+                self.idle_topics.discard(topic)
+                if rising and changed and self.enabled and self.motion_enabled and self.on_motion:
                     self.last_motion_result = self.on_motion()
 
     def motion_listening(self):
@@ -375,19 +385,41 @@ class Events:
         try:
             self.phase = "lease"
             duration = lease_seconds(created)
-            renew_at = time.monotonic() + duration / 2
+            started = time.monotonic()
+            renew_at = started + duration / 2
+            # Replace the lease before it ends: one pull may take four seconds.
+            ends_at = started + max(duration - 5, duration / 2)
             # No inactive edge can be assumed across a broken subscription.
             # Initialized messages establish state without triggering a clip.
             self.subscription_id = uuid.uuid4().hex
             self.motion_topics.clear()
+            if not self.rollover:
+                self.idle_topics.clear()
+            self.rollover = False
             self.state = "subscribed"
             while not self.wake.is_set():
-                if time.monotonic() >= renew_at:
+                now = time.monotonic()
+                if now >= ends_at:
+                    self.rollover = True
+                    return
+                if self.renewable and now >= renew_at:
                     def renew(operation):
                         _child(operation, WSNT, "TerminationTime", "PT60S")
                     self.phase = "renew"
-                    renewed = subscription_client.request(subscription, WSNT, "Renew", renew, parameters)
-                    renew_at = time.monotonic() + lease_seconds(renewed, getattr(client, "_clock_offset", 0.0)) / 2
+                    try:
+                        renewed = subscription_client.request(subscription, WSNT, "Renew", renew, parameters)
+                        duration = lease_seconds(renewed, getattr(client, "_clock_offset", 0.0))
+                        now = time.monotonic()
+                        renew_at = now + duration / 2
+                        ends_at = now + max(duration - 5, duration / 2)
+                    except (OnvifUnavailable, ValueError):
+                        if self.wake.is_set():
+                            break  # Stopping, not a refusal.
+                        # Some Tapo firmware refuses Renew. The lease is still valid:
+                        # keep listening, then replace it without reporting an outage.
+                        self.renewable = False
+                        logger.info("Camera did not renew the event subscription; it will be replaced instead.")
+                        continue
                 def pull(operation):
                     _child(operation, TEV, "Timeout", "PT1S")
                     _child(operation, TEV, "MessageLimit", "32")
@@ -396,6 +428,15 @@ class Events:
                 self.phase = "store"
                 self._save(normalize(result, self.secrets))
                 self.pull_succeeded = True
+                if result.find(f"{{{TEV}}}TerminationTime") is not None:
+                    # Pulling may itself extend the lease; believe a stated end.
+                    try:
+                        end = utc(result.findtext(f"{{{TEV}}}TerminationTime"))
+                        left = (end - utc(result.findtext(f"{{{TEV}}}CurrentTime"))).total_seconds()
+                        if 10 <= left <= 3600:
+                            ends_at = time.monotonic() + left - 5
+                    except ValueError:
+                        pass
                 self.wake.wait(0.1)  # Prevent a busy loop on immediate empty replies.
         finally:
             try:
@@ -408,12 +449,16 @@ class Events:
         while not self.wake.is_set():
             try:
                 self.pull_succeeded = False
-                self.state = "connecting"
+                if not self.rollover:
+                    self.state = "connecting"
                 self._cycle()
                 backoff = 1
+                if self.rollover:
+                    continue
             except Exception:
                 # No camera XML, addresses, identifiers or raw exceptions in logs/API.
                 self.state = "unavailable"
+                self.rollover = False
                 if self.pull_succeeded:
                     backoff = 1  # A recovered subscription replenishes outage backoff.
                 logger.warning("ONVIF events cycle failed during %s.", self.phase)

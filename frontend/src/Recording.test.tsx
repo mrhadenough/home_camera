@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ManualRecording, { RecordingStorage } from './ManualRecording'
 import RecordingHistory from './RecordingHistory'
 import { api, recordingUrl } from './api'
@@ -131,24 +131,23 @@ describe('manual recording controls (mock server only)', () => {
 })
 
 describe('recording history', () => {
-  it('labels server/manual source, filters locally, and builds authenticated ready media URLs from safe IDs', async () => {
+  it('shows clips, filters locally, and builds authenticated ready media URLs from safe IDs', async () => {
     const user = userEvent.setup()
     openHistory()
-    expect(screen.getByText('SOURCE: SERVER')).toBeInTheDocument()
-    expect(screen.getByText(/Duration: 10.0 seconds/)).toHaveTextContent('Size: 4.0 KiB · Source: server · Reason: manual')
+    expect(screen.getByText('10 sec · 4.0 KiB')).toBeInTheDocument()
     const download = screen.getByRole('link', { name: 'Download recording' })
     expect(download).toHaveAttribute('href', `/api/recordings/${recording.id}/download`)
     await user.click(screen.getByRole('button', { name: 'Play recording' }))
-    const video = screen.getByLabelText('Recorded video with audio controls') as HTMLVideoElement
+    const video = screen.getByLabelText('Recorded video') as HTMLVideoElement
     expect(video).toHaveAttribute('src', `/api/recordings/${recording.id}/media`)
     expect(video.controls).toBe(true)
     expect(video.muted).toBe(false)
-    await user.selectOptions(screen.getByLabelText('Recording state'), 'failed')
-    expect(screen.getByText('No recordings match these filters')).toBeInTheDocument()
-    expect(screen.queryByLabelText('Recorded video with audio controls')).not.toBeInTheDocument()
-    await user.selectOptions(screen.getByLabelText('Recording state'), 'all')
-    fireEvent.change(screen.getByLabelText('Recording date'), { target: { value: '2020-01-01' } })
-    expect(screen.getByText('No recordings match these filters')).toBeInTheDocument()
+    await user.selectOptions(screen.getByLabelText('Show'), 'motion')
+    expect(screen.getByText('No recordings match')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Recorded video')).not.toBeInTheDocument()
+    await user.selectOptions(screen.getByLabelText('Show'), 'all')
+    fireEvent.change(screen.getByLabelText('Date'), { target: { value: '2020-01-01' } })
+    expect(screen.getByText('No recordings match')).toBeInTheDocument()
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
@@ -177,7 +176,7 @@ describe('recording history', () => {
     expect(refresh).toHaveBeenCalledOnce()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     // Parent must refresh actual data; no optimistic removal from the library.
-    expect(screen.getByText('Manual · ready')).toBeInTheDocument()
+    expect(within(screen.getByRole('list')).getByText('Manual')).toBeInTheDocument()
   })
 
   it.each([401, 403, 503])('keeps failed deletion unconfirmed and protects passwordless HTTP %s', async status => {
@@ -192,13 +191,36 @@ describe('recording history', () => {
     expect(expired).toHaveBeenCalledTimes(status === 503 ? 0 : 1)
   })
 
-  it.each(['starting', 'recording', 'finalizing', 'interrupted', 'failed'] as const)('disables media for %s and deletion for active states', state => {
+  it.each(['starting', 'recording', 'finalizing', 'interrupted', 'failed'] as const)('offers no media for %s and no deletion for active states', state => {
     render(<RecordingHistory data={{ source: 'server', items: [{ ...recording, state, error: 'secret' }] }} loading={false} session={session} onExpired={vi.fn()} onRefresh={vi.fn()} />)
-    expect(screen.getByRole('button', { name: 'Play recording' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Download recording' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Delete recording' }).hasAttribute('disabled')).toBe(['starting', 'recording', 'finalizing'].includes(state))
+    expect(screen.queryByRole('button', { name: 'Play recording' })).not.toBeInTheDocument()
+    expect(!screen.queryByRole('button', { name: 'Delete recording' })).toBe(['starting', 'recording', 'finalizing'].includes(state))
     expect(document.body).not.toHaveTextContent('secret')
     expect(document.querySelector('video, a')).toBeNull()
+  })
+})
+
+describe('automatic library refresh', () => {
+  beforeEach(() => { vi.useFakeTimers() })
+  afterEach(() => { vi.useRealTimers() })
+  it('looks for new clips by itself, but never under a playing video or an open question', () => {
+    const { refresh } = openHistory()
+    act(() => { vi.advanceTimersByTime(10000) })
+    expect(refresh).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Play recording' }))
+    act(() => { vi.advanceTimersByTime(60000) })
+    expect(refresh).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Close recording' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete recording' }))
+    act(() => { vi.advanceTimersByTime(60000) })
+    expect(refresh).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    act(() => { vi.advanceTimersByTime(10000) })
+    expect(refresh).toHaveBeenCalledTimes(1)
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    act(() => { vi.advanceTimersByTime(10000) })
+    expect(refresh).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -250,8 +272,7 @@ describe('motion recording support', () => {
   it('labels motion clips honestly and retains authenticated playback and deletion', async () => {
     const user = userEvent.setup()
     render(<RecordingHistory data={{ source: 'server', items: [{ ...recording, reason: 'motion' }] }} loading={false} session={session} onExpired={vi.fn()} onRefresh={vi.fn()} />)
-    expect(screen.getByText('Motion · ready')).toBeInTheDocument()
-    expect(screen.getByText(/Duration:/)).toHaveTextContent('Reason: motion')
+    expect(within(screen.getByRole('list')).getByText('Motion')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Download recording' })).toHaveAttribute('href', `/api/recordings/${recording.id}/download`)
     await user.click(screen.getByRole('button', { name: 'Delete recording' }))
     expect(screen.getByRole('dialog')).toHaveTextContent('selected recording')

@@ -1,31 +1,26 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { api, ApiError, capabilityIds } from './api'
-import type { Camera, CapabilityId, PtzAction, Session } from './api'
+import { api, ApiError } from './api'
+import type { Camera, PtzAction, Session } from './api'
 import { startLiveStream } from './live-stream'
 import type { StreamState } from './live-stream'
 import ManualRecording from './ManualRecording'
 
-const labels: Record<CapabilityId, string> = {
-  live_video: 'Live video', audio: 'Audio', ptz: 'Pan & tilt', manual_recording: 'Manual recording',
-  motion_events: 'Motion events', auto_tracking: 'Auto tracking', snapshot: 'Snapshot',
-}
 const stateLabels: Record<StreamState, string> = {
   connecting: 'Connecting', live: 'Live', offline: 'Offline', unsupported: 'Unsupported browser', expired: 'Session expired', denied: 'Connection denied',
 }
-const explanations: Record<StreamState, string> = {
-  connecting: 'Waiting for playable video. If autoplay is blocked, select Play video.',
-  live: 'Playing video from the configured camera. Hardware has not been physically verified.',
-  offline: 'Camera video is unavailable. Video reconnects automatically while visible and online; camera commands are never replayed.',
-  unsupported: 'This browser cannot play the negotiated stream. Try a browser with compatible MediaSource codecs.',
-  expired: 'Your session has ended. Please sign in again.',
-  denied: 'The server denied this stream origin. Open the console at its configured address.',
+// Shown over the picture only while there is none. Recovery itself is automatic.
+const explanations: Partial<Record<StreamState, string>> = {
+  offline: 'No video right now. Reconnecting automatically…',
+  unsupported: 'This browser cannot play the camera video. Try another browser.',
+  denied: 'Open the console at its usual address to watch video.',
 }
+const zoomLevels = ['1', '1.5', '2', '3'] as const
 
-type Zoom = '1' | '1.5' | '2' | '3'
+type Zoom = typeof zoomLevels[number]
 type Media = {
   state: StreamState; audio: boolean; muted: boolean; zoom: Zoom; snapshotError: string
-  snapshot: () => void; toggleMute: () => void; setZoom: (zoom: Zoom) => void; details: ReactNode
+  snapshot: () => void; toggleMute: () => void; setZoom: (zoom: Zoom) => void
 }
 
 function StreamViewer({ name, configured, onExpired, children, diagnostics, onSettings }: { name: string; configured: boolean; onExpired: () => void; children: (media?: Media) => ReactNode; diagnostics?: ReactNode; onSettings?: () => void }) {
@@ -36,6 +31,7 @@ function StreamViewer({ name, configured, onExpired, children, diagnostics, onSe
   const [muted, setMuted] = useState(true)
   const [snapshotError, setSnapshotError] = useState('')
   const [zoom, setZoom] = useState<Zoom>('1')
+  const [needsPlay, setNeedsPlay] = useState(false)
   const generation = useRef(0)
   const urls = useRef(new Set<string>())
   useEffect(() => {
@@ -87,13 +83,13 @@ function StreamViewer({ name, configured, onExpired, children, diagnostics, onSe
       streamState = 'connecting'
       const current = generation.current
       video.muted = true
-      setMuted(true); setAudio(false); setSnapshotError(''); setZoom('1')
+      setMuted(true); setAudio(false); setSnapshotError(''); setZoom('1'); setNeedsPlay(false)
       dispose = startLiveStream(video, {
         state: value => {
           if (stopped || generation.current !== current) return
           streamState = value
           setState(value)
-          if (value === 'live') markHealthy()
+          if (value === 'live') { markHealthy(); setNeedsPlay(false) }
           else clearHealthy()
           if (value === 'offline') scheduleRetry()
           else clearRetry()
@@ -102,9 +98,11 @@ function StreamViewer({ name, configured, onExpired, children, diagnostics, onSe
         paused: value => {
           if (stopped || generation.current !== current) return
           userPaused = value
+          setNeedsPlay(value)
           if (value) clearRetry()
           else scheduleRetry()
         },
+        blocked: () => { if (!stopped && generation.current === current) setNeedsPlay(true) },
         expired: () => { if (!stopped && generation.current === current) onExpired() },
       })
     }
@@ -165,6 +163,13 @@ function StreamViewer({ name, configured, onExpired, children, diagnostics, onSe
       }, 'image/jpeg', 0.92)
     } catch { setSnapshotError('Snapshot could not be created. Please try again.') }
   }
+  function play() {
+    const video = videoRef.current
+    if (!video || state === 'offline') { setAttempt(n => n + 1); return }
+    // Resume at the newest picture, not where the video was paused.
+    if (video.buffered?.length) video.currentTime = Math.max(video.currentTime, video.buffered.end(video.buffered.length - 1) - 0.5)
+    void video.play().catch(() => setNeedsPlay(true))
+  }
   function toggleMute() {
     if (!audio || !videoRef.current) return
     videoRef.current.muted = !videoRef.current.muted
@@ -173,22 +178,20 @@ function StreamViewer({ name, configured, onExpired, children, diagnostics, onSe
   return <>
     {configured ? <section className="viewer" aria-label="Camera video">
       <div className="viewer-top"><span className="viewer-name">{name}</span>{diagnostics}<span className="status-chip" role="status">{stateLabels[state]}</span></div>
-      <div className="video-clip"><video ref={videoRef} className={`live-video zoom-${zoom.replace('.', '-')}`} autoPlay muted={muted} playsInline aria-label="Configured camera stream" /></div>
+      <div className="video-clip"><video ref={videoRef} className={`live-video zoom-${zoom.replace('.', '-')}`} autoPlay muted={muted} playsInline aria-label="Configured camera stream" />
+        {needsPlay ? <div className="video-overlay"><button className="primary" onClick={play}>Play</button></div>
+          : explanations[state] && <p className="video-overlay">{explanations[state]}</p>}</div>
     </section> : <section className="viewer" aria-label="Offline video placeholder">
       <div className="viewer-top"><span className="viewer-name">{name}</span>{diagnostics}<span className="status-chip">No stream</span></div>
       <div className="viewer-empty"><h2>Camera not connected</h2><p>No live feed yet. Open Settings to see what needs attention.</p>{onSettings && <button onClick={onSettings}>Set up camera</button>}</div>
     </section>}
-    {children(configured ? { state, audio, muted, zoom, snapshotError, snapshot, toggleMute, setZoom, details: <div className="stream-status"><p>{explanations[state]}</p>
-      <div className="internet-actions"><button onClick={() => setAttempt(n => n + 1)} disabled={state === 'expired' || state === 'denied' || state === 'unsupported'}>Reconnect video</button>
-        {state === 'connecting' && <button onClick={() => { void videoRef.current?.play().catch(() => {}) }}>Play video</button>}
-      </div>
-    </div> } : undefined)}
+    {children(configured ? { state, audio, muted, zoom, snapshotError, snapshot, toggleMute, setZoom } : undefined)}
   </>
 }
 
 function PtzControls({ camera, session, onExpired, open, onClose }: { camera?: Camera; session: Session; onExpired: () => void; open: boolean; onClose: () => void }) {
   const supported = camera?.mode === 'live' && camera.capabilities.some(c => c.id === 'ptz' && c.state === 'supported')
-  const reason = camera?.capabilities.find(c => c.id === 'ptz')?.reason ?? 'Capability not verified. No hardware evidence is available.'
+  const reason = camera?.capabilities.find(c => c.id === 'ptz')?.reason ?? 'Pan & tilt is not available yet.'
   const [stepMs, setStepMs] = useState(250)
   const [moving, setMoving] = useState(false)
   const [stopping, setStopping] = useState(false)
@@ -247,7 +250,7 @@ function PtzControls({ camera, session, onExpired, open, onClose }: { camera?: C
   </>
 }
 
-type PanelId = 'ptz' | 'record' | 'zoom' | 'more'
+type PanelId = 'ptz' | 'record' | 'more'
 
 function ControlIcon({ name }: { name: string }) {
   const paths: Record<string, ReactNode> = {
@@ -256,7 +259,6 @@ function ControlIcon({ name }: { name: string }) {
     audio: <><path d="m11 4-6 5H2v6h3l6 5Z" /><path d="M15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14" /></>,
     muted: <><path d="m11 4-6 5H2v6h3l6 5Z" /><path d="m16 9 6 6m0-6-6 6" /></>,
     record: <><rect x="3" y="5" width="18" height="14" rx="3" /><circle cx="12" cy="12" r="4" /></>,
-    zoom: <><circle cx="10" cy="10" r="7" /><path d="m15 15 6 6M7 10h6m-3-3v6" /></>,
     more: <><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></>,
     close: <path d="m6 6 12 12M6 18 18 6" />,
     stop: <rect x="5" y="5" width="14" height="14" rx="2" />,
@@ -273,13 +275,12 @@ function ControlPanel({ id, title, open, onClose, children }: { id: PanelId; tit
   </section>
 }
 
-type LiveProps = { camera?: Camera; session: Session; onExpired: () => void; onRefresh: () => void; refreshing?: boolean; diagnostics?: ReactNode; onSettings?: () => void }
+type LiveProps = { camera?: Camera; session: Session; onExpired: () => void; diagnostics?: ReactNode; onSettings?: () => void }
 
-function ControlDeck({ camera, session, onExpired, onRefresh, refreshing, media }: LiveProps & { media?: Media }) {
+function ControlDeck({ camera, session, onExpired, media }: LiveProps & { media?: Media }) {
   const [panel, setPanel] = useState<PanelId | null>(null)
   const deck = useRef<HTMLDivElement>(null)
   const triggers = useRef<Partial<Record<PanelId, HTMLButtonElement | null>>>({})
-  const reason = (id: CapabilityId) => camera?.capabilities.find(c => c.id === id)?.reason || 'Capability not verified. No hardware evidence is available.'
   useEffect(() => {
     if (panel) deck.current?.querySelector<HTMLHeadingElement>(`#live-title-${panel}`)?.focus({ preventScroll: true })
   }, [panel])
@@ -298,35 +299,19 @@ function ControlDeck({ camera, session, onExpired, onRefresh, refreshing, media 
       <button aria-label="Snapshot" disabled={media?.state !== 'live'} onClick={media?.snapshot} aria-describedby="snapshot-reason"><ControlIcon name="snapshot" /><span>Snapshot</span></button>
       <button aria-label={audioLabel} disabled={!media?.audio} onClick={media?.toggleMute} aria-pressed={media ? !media.muted : false} aria-describedby="audio-reason"><ControlIcon name={media?.muted === false ? 'audio' : 'muted'} /><span>{audioLabel}</span></button>
       {trigger('record', 'Recording controls', 'Record')}
-      {trigger('zoom', 'Digital zoom controls', 'Zoom')}
       {trigger('more', 'More controls', 'More')}
+      <span id="snapshot-reason" className="sr-only">Saves the full picture. Available while video is playing.</span>
+      <span id="audio-reason" className="sr-only">{media?.audio ? 'Video starts muted.' : 'No sound is available right now.'}</span>
     </div>
     {media?.snapshotError && <p role="alert" className="error-message">{media.snapshotError}</p>}
     <div className="control-panels" aria-label="Controls below video">
       {/* Keep controllers mounted: hiding a panel must not clear a pending command or safety lock. */}
       <PtzControls camera={camera} session={session} onExpired={onExpired} open={panel === 'ptz'} onClose={close} />
       <ControlPanel id="record" title="Recording controls" open={panel === 'record'} onClose={close}><ManualRecording session={session} onExpired={onExpired} /></ControlPanel>
-      <ControlPanel id="zoom" title="Digital zoom" open={panel === 'zoom'} onClose={close}>
-        <label className="zoom-control">Browser digital zoom<select aria-describedby="zoom-reason" disabled={media?.state !== 'live'} value={media?.state === 'live' ? media.zoom : '1'} onChange={event => { if (media?.state === 'live') media.setZoom(event.target.value as Zoom) }}><option value="1">1×</option><option value="1.5">1.5×</option><option value="2">2×</option><option value="3">3×</option></select></label>
-        <p id="zoom-reason" className="fine">Browser-only center crop while playing. No camera movement or network commands.</p>
-      </ControlPanel>
-      <ControlPanel id="more" title="More controls" open={panel === 'more'} onClose={close}>
-        {media?.details}
-        <p id="snapshot-reason" className="fine">{media ? 'Downloads the full, unzoomed playing frame as JPEG; requires playable video.' : reason('snapshot')}</p>
-        <p id="audio-reason" className="fine">{media ? media.audio ? 'Audio was negotiated. Video starts muted.' : 'No playable audio has been negotiated.' : reason('audio')}</p>
-        <div className="disabled-control"><button disabled aria-describedby="tracking-reason">Auto tracking</button><p id="tracking-reason">{camera?.mode === 'demo' ? reason('auto_tracking') : 'Use the Tapo app to enable Motion Tracking and Person Detection. For camera-side event clips, select Detection Recording in the microSD recording schedule.'}</p></div>
-        <section className="capabilities-card"><div className="card-heading"><h3>Camera capabilities</h3><button onClick={onRefresh} disabled={refreshing}>{refreshing ? 'Refreshing camera…' : 'Refresh camera'}</button></div>
-          <details><summary>Capabilities & diagnostics</summary><p className="muted compact">Server-reported capabilities, not physical hardware verification. Camera diagnostics refresh automatically; unavailable discovery uses fast retries followed by slower checks.</p>
-            <div className="capability-list">{capabilityIds.map(id => {
-              const cap = camera?.capabilities.find(c => c.id === id)
-              return <div className="capability" key={id}><div><strong>{cap?.name ?? labels[id]}</strong><p>{reason(id)}</p></div><span className="unknown-badge">{cap?.state === 'supported' ? 'Supported' : cap?.state === 'unsupported' ? 'Unsupported' : cap?.state === 'temporarily_unavailable' ? 'Temporarily unavailable' : 'Unknown'}</span></div>
-            })}</div>
-          </details>
-        </section>
-        <details><summary>Connection details</summary><dl className="diagnostics">{[
-          ['Mode', camera?.mode ?? 'Unavailable'], ['Connection', camera?.connection.replaceAll('_', ' ') ?? 'Unavailable'], ['Hardware', 'Not verified'],
-          ['Model', camera?.model ?? 'Unverified'], ['Firmware', camera?.firmware ?? 'Unverified'],
-        ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl><p className="fine">{camera?.message ?? 'Waiting for camera diagnostics. No connection has been assumed.'}</p></details>
+      <ControlPanel id="more" title="More" open={panel === 'more'} onClose={close}>
+        <div className="more-row"><h3 id="zoom-label">Zoom</h3><div className="zoom-choices" role="group" aria-labelledby="zoom-label">{zoomLevels.map(level =>
+          <button key={level} aria-pressed={(media?.state === 'live' ? media.zoom : '1') === level} disabled={media?.state !== 'live'} onClick={() => media?.setZoom(level)}>{level}×</button>)}</div></div>
+        <div className="more-row"><h3>Auto tracking</h3><p className="fine">Turn on Motion Tracking in the Tapo app.</p></div>
       </ControlPanel>
     </div>
   </div>

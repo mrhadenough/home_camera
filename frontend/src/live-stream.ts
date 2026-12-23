@@ -3,7 +3,7 @@ export const streamCodecs = ['avc1.640029', 'avc1.64002A', 'avc1.640033', 'mp4a.
 const h264Profiles = ['avc1.42E01E', 'avc1.4D401F', 'avc1.640029', 'avc1.64002A', 'avc1.640033']
 export const MAX_PENDING_BYTES = 8 * 1024 * 1024
 export type StreamState = 'connecting' | 'live' | 'offline' | 'unsupported' | 'expired' | 'denied'
-type Callbacks = { state: (state: StreamState) => void; audio: (available: boolean) => void; expired: () => void; paused?: (paused: boolean) => void }
+type Callbacks = { state: (state: StreamState) => void; audio: (available: boolean) => void; expired: () => void; paused?: (paused: boolean) => void; blocked?: () => void }
 const PLAYBACK_TIMEOUT_MS = 15000
 
 export function liveSocketUrl() {
@@ -97,10 +97,16 @@ export function startLiveStream(video: HTMLVideoElement, callbacks: Callbacks): 
     callbacks.paused?.(false)
     armDeadline() // A user resume must also reach playable video within a bounded time.
   }
+  function playRejected(error: unknown) {
+    // Only an autoplay refusal needs a person; aborted plays are normal during cleanup.
+    if (closed || !(error instanceof DOMException) || error.name !== 'NotAllowedError') return
+    clearDeadline()
+    callbacks.blocked?.()
+  }
   function updated() {
     pendingBytes -= inFlightBytes
     inFlightBytes = 0
-    if (!closed && !userPaused && video.paused && source?.buffered.length) void video.play().catch(() => { /* User can select Play video. */ })
+    if (!closed && !userPaused && video.paused && source?.buffered.length) void video.play().catch(playRejected)
     pump()
   }
   function pump() {

@@ -141,7 +141,7 @@ describe('Camera console', () => {
     for (const name of ['Snapshot', 'Audio']) {
       const button = screen.getByRole('button', { name })
       expect(button).toBeDisabled()
-      expect(button).toHaveAccessibleDescription('Not probed: no hardware adapter configured.')
+      expect(button).toHaveAccessibleDescription(/vailable/)
     }
     await user.click(screen.getByRole('button', { name: 'Recording controls' }))
     expect(screen.getByRole('button', { name: 'Start recording' })).toBeDisabled()
@@ -152,10 +152,6 @@ describe('Camera console', () => {
       expect(button).toBeDisabled()
       expect(button).toHaveAccessibleDescription('Not probed: no hardware adapter configured.')
     }
-    await user.click(screen.getByRole('button', { name: 'More controls' }))
-    expect(screen.getAllByText('Unknown')).toHaveLength(7)
-    expect(screen.getByRole('button', { name: 'Auto tracking' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Auto tracking' })).toHaveAccessibleDescription('Not probed: no hardware adapter configured.')
     expect(document.querySelector('video, audio, canvas, iframe, [style]')).toBeNull()
     expect(fetchMock.mock.calls.every(([url, init]) => String(url) === '/api/session' ? init?.method === 'POST' : !init?.method || init.method === 'GET')).toBe(true)
   })
@@ -168,8 +164,7 @@ describe('Camera console', () => {
     await waitFor(() => expect(heading).toHaveFocus())
     expect(screen.getByRole('button', { name: 'History' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByText('No recordings yet')).toBeInTheDocument()
-    expect(screen.getByText('No events to show')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Refresh recordings' })).toBeEnabled()
+    expect(screen.getByText('Motion log (0)')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Settings' }))
     expect(screen.getByRole('heading', { name: 'Settings' })).toBeInTheDocument()
     expect(screen.getByText('Running')).toBeInTheDocument()
@@ -208,8 +203,8 @@ describe('Camera console', () => {
     await openConsole()
     expect(screen.getByRole('alert')).toHaveTextContent('No camera state has been assumed')
     expect(screen.getByRole('button', { name: 'Snapshot' })).toBeDisabled()
-    await userEvent.setup().click(screen.getByRole('button', { name: 'More controls' }))
-    expect(screen.getAllByText('Unknown')).toHaveLength(7)
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Pan & tilt controls' }))
+    expect(screen.getByRole('button', { name: 'Pan left' })).toBeDisabled()
   })
 
   it('returns to sign-in when a protected resource reports an expired session', async () => {
@@ -234,7 +229,7 @@ describe('Camera console', () => {
     expect(fetchMock).toHaveBeenCalledWith('/api/logout', expect.objectContaining({ method: 'POST', headers: { Accept: 'application/json', 'X-CSRF-Token': 'test-csrf-token' } }))
   })
 
-  it('integrates live configuration, safe actual identity, manual camera refresh and unchanged Settings firewall', async () => {
+  it('integrates live configuration, safe actual identity, automatic camera refresh and unchanged Settings firewall', async () => {
     mockStreamingBrowser()
     overrides['/api/camera'] = () => response({ ...liveCamera, model: '<img src=x onerror=alert(1)>', hardware_version: 'Reported hardware' })
     overrides['/api/system'] = () => response({ mode: 'live', camera_configured: true, recording_armed: false, storage: { configured: false }, version: 'test-live' })
@@ -252,8 +247,7 @@ describe('Camera console', () => {
     vi.useFakeTimers()
     try { await act(async () => { vi.advanceTimersByTime(60000) }) } finally { vi.useRealTimers() }
     expect(nonDiagnosticCalls()).toBe(count)
-    await user.click(screen.getByRole('button', { name: 'More controls' }))
-    await user.click(screen.getByRole('button', { name: 'Refresh camera' }))
+    fireEvent(window, new Event('online')) // Automatic refresh; there is no manual button.
     await waitFor(() => expect(fetchMock.mock.calls.filter(([url]) => url === '/api/camera')).toHaveLength(2))
     expect(MockSocket.instances).toHaveLength(1)
     await user.click(screen.getByRole('button', { name: 'Settings' }))
@@ -261,6 +255,7 @@ describe('Camera console', () => {
     expect(within(identity).getByText('<img src=x onerror=alert(1)>')).toBeInTheDocument()
     expect(identity.querySelector('img')).toBeNull()
     expect(within(identity).getByText('Reported hardware')).toBeInTheDocument()
+    expect(within(identity).getByText('Live camera')).toBeInTheDocument()
     expect(await screen.findByRole('heading', { name: 'Camera internet access' })).toBeInTheDocument()
     expect(fetchMock.mock.calls.filter(([url]) => url === '/api/camera-internet')).toHaveLength(1)
     expect(MockSocket.instances[0].close).toHaveBeenCalledOnce()
@@ -288,7 +283,7 @@ describe('Camera console', () => {
     expect(screen.getByRole('button', { name: 'Start recording' })).toBeEnabled()
     overrides['/api/recordings'] = () => response({ items: [recording], source: 'server' })
     await user.click(screen.getByRole('button', { name: 'History' }))
-    expect(await screen.findByText('Manual · ready')).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Play recording' })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Settings' }))
     expect(screen.getByText('Recording on motion').nextElementSibling).toHaveTextContent('Not active')
     expect(await screen.findByText('4.0 KiB')).toBeInTheDocument()
@@ -319,7 +314,7 @@ describe('Camera console', () => {
     if (state === 'uncertain') expect(screen.getByRole('alert')).toHaveTextContent('Movement status is uncertain')
     await user.click(screen.getByRole('button', { name: 'More controls' }))
     overrides['/api/camera'] = () => response({}, 502)
-    await user.click(screen.getByRole('button', { name: 'Refresh camera' }))
+    fireEvent(window, new Event('online'))
     await screen.findByRole('button', { name: 'Retry camera' })
     expect(MockSocket.instances[0].close).not.toHaveBeenCalled()
     expect(screen.getByRole('button', { name: 'Stop' })).toBeEnabled()

@@ -18,7 +18,7 @@ The supervisor bounds capture duration, output size, stalled input, shutdown and
 
 Retention checks maximum age, total owned media size, and minimum free disk space. It reclaims completed/non-active history oldest-first; active recordings are never deleted to make room. It can stop capture if space cannot be maintained. Filesystem accounting is sampled, not a byte-perfect hard disk reservation; FFmpeg also has an output-size cap. Completed clips may be deleted by the configured policy while nobody is using the UI. Back up ready files if they must outlive retention. Unrelated filenames are not retention targets.
 
-History identifies the source as **server**, not camera microSD/Tapo Care. It offers local-date/state filters, ready video playback with audio controls, authenticated download, and explicitly confirmed deletion. Refresh is manual/on-entry, not periodic camera polling. Thumbnails, pagination beyond the bounded listing, and camera SD history remain future work.
+History identifies the source as **server**, not camera microSD/Tapo Care. It has a one-tap **Record on motion** switch, motion/manual and local-date filters, playback, authenticated download, and confirmed deletion. While History is open the list refreshes every 10 seconds, except while a clip is playing; this reads the server library, not the camera. Thumbnails, pagination beyond the bounded listing, and camera SD history remain future work.
 
 ### Private API
 
@@ -39,11 +39,11 @@ File serving holds an already-validated regular-file inode; symlink swaps/deleti
 
 Enable **Settings → Motion history** and save only when intentionally testing delivery. The existing ONVIF Camera Account/2020 mapping is used; no camera credential or firewall mapping is created. Leave events off while the camera is disabled. Switching off cancels the subscription; switching back on starts a fresh consumer without restarting the API.
 
-One separate bounded client discovers the Events service, creates a PullPoint lease, pulls bounded batches, renews before expiry, and best-effort unsubscribes during shutdown/recovery. Failures back off from one to thirty seconds. Addresses reported by the camera are rewritten to explicitly configured origins; only validated ONVIF paths/subscription identifiers/reference parameters and the Tapo root subscription form `/event-<digits>_<digits>` are accepted. No redirect, environment proxy, entity expansion or arbitrary browser command channel is added. Device clock alignment is read-only. Event long-poll budgets do not extend motor command limits.
+One separate bounded client discovers the Events service, creates a PullPoint lease, pulls bounded batches, renews before expiry, and best-effort unsubscribes during shutdown/recovery. If the camera refuses a renewal (seen on this C200C: the subscription dropped every 30 seconds), the client keeps listening and replaces the subscription shortly before it ends. Failures back off from one to thirty seconds. Addresses reported by the camera are rewritten to explicitly configured origins; only validated ONVIF paths/subscription identifiers/reference parameters and the Tapo root subscription form `/event-<digits>_<digits>` are accepted. No redirect, environment proxy, entity expansion or arbitrary browser command channel is added. Device clock alignment is read-only. Event long-poll budgets do not extend motor command limits.
 
 `GET /api/events` reports subscription health independently of video connectivity and returns persisted server-received notifications. Known standard motion topics with recognized boolean data become active/inactive. Unknown topics/values stay `other`/`unknown`; generic events are never presented as person detection, object coordinates or tracking status. Duplicate notifications with the same topic, camera timestamp and state are coalesced **within one subscription**, not across reconnects: a rebooted camera may repeat old clock values. Existing history is migrated without deletion; the internal lease identifier is not exposed by the API. At most 1000 notifications are retained, and the API returns the newest 100. Without a usable camera timestamp, notifications remain individually recorded.
 
-History refresh is manual/on-entry. A subscribed connection does not prove that this firmware emits the expected notifications. History now also distinguishes **Motion clips: Off / Listening for motion / Armed, but not listening** and shows the last trigger outcome (start requested, busy, disabled, unavailable); a start request is not proof of a ready clip. Subscription failures are visible even when old history exists. Turning events off retains already-opened history in the response; a process started with events disabled does not open event storage until enabled. A fresh physical motion-to-clip test remains required after deployment.
+A subscribed connection does not prove that this firmware emits the expected notifications. The switch in History says whether the server is listening, connecting or not receiving motion, and reports a clip that could not be recorded. **Motion log** groups the camera's repeated notifications into single motions. Turning events off retains already-opened history in the response; a process started with events disabled does not open event storage until enabled. A fresh physical motion-to-clip test remains required after deployment.
 
 ### Tapo event port behind the ESP32
 
@@ -57,11 +57,13 @@ The operator-authorized mapping and server-only ACLs are installed on this deplo
 ## Record native motion events on the server
 
 1. Configure recording storage and retention above. In live mode, verify one manual clip plays in History.
-2. Enable **Motion history**, save, and confirm a walk through the frame produces a **motion / active** event in History. If the camera only reports unknown topics, don't assume they are people or arm automatic clips.
-3. Enable **Record on motion** and save. Trigger fresh motion, then look for a ready **motion** clip in History. Clips include available audio. To disarm, turn **Record on motion** off and save; event history can stay enabled. No restart is required.
+2. Optionally enable **Settings → Motion history** alone first, and confirm a walk through the frame produces a **motion / active** event in History. If the camera only reports unknown topics, don't assume they are people or arm automatic clips.
+3. Turn on **History → Record on motion** (or the same option in Settings). Trigger fresh motion, then look for a ready **motion** clip in History. Clips include available audio. To disarm, turn **Record on motion** off; event history can stay enabled. No restart is required.
 
-Only a fresh `Changed` active edge triggers capture; `Initialized` synchronization
-never does. A fresh subscription clears old edge state so a missed inactive
+Only a fresh active edge triggers capture. A message marked `Changed`, or with no
+`PropertyOperation` (it is optional in ONVIF), counts as a change. `Initialized`
+counts only after the same topic was reported inactive in the same subscription, so
+initial synchronization never starts a clip. A fresh subscription clears old edge state so a missed inactive
 notification during disconnection cannot suppress every later active edge. The
 motion flag is armed before the worker starts, avoiding loss of its first change.
 Recorder/tool/storage failures cannot terminate the event subscriber; failed
