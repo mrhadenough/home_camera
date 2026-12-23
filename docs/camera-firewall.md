@@ -1,10 +1,10 @@
 # Camera Internet access control
 
-The optional **Settings → Camera Internet firewall** card controls the camera's IPv4 firewall block on an ESP32 NAT Router (v2.5.0 page format). It is independent of [live video and ONVIF controls](live-camera.md); local RTSP/PTZ does not require opening camera Internet access. [Server recording and native event history](recordings-events.md) are controlled separately in Settings; events and automatic motion clips start off and never move the camera.
+The optional **Settings → Camera internet access** card controls the camera's IPv4 firewall block on an ESP32 NAT Router (v2.5.0 page format). It is independent of [live video and ONVIF controls](live-camera.md); local RTSP/PTZ does not require opening camera Internet access. [Server recording and native event history](recordings-events.md) are controlled separately in Settings; events and automatic motion clips start off and never move the camera.
 
 ## Configure in Settings
 
-Open **Settings → Camera & router connections**. Enter the ESP32 router origin (for example `http://ROUTER_RESERVED_IP`), camera AP-side IPv4, and router administrator password, then save. Router changes apply immediately without restarting. Empty password input preserves the saved secret; the explicit clear-password checkbox removes authentication only for routers that do not require it. See [Settings persistence and environment migration](settings.md).
+Open **Settings**. Enter the ESP32 router origin (for example `http://ROUTER_RESERVED_IP`), camera AP-side IPv4, and router administrator password, then save. Router changes apply immediately without restarting. Empty password input preserves the saved secret; the explicit clear-password checkbox removes authentication only for routers that do not require it. See [Settings persistence and environment migration](settings.md).
 For DHCP changes, opt in once to [automatic host-side monitoring](dynamic-router.md); it updates the shared named transport for both camera and firewall without changing their saved policy identity. Otherwise use a reserved router IP. A `.local` URL alone is insufficient inside Docker; public DNS cannot provide mDNS discovery.
 
 Legacy `.env` values `ESP32_ROUTER_URL` and `CAMERA_IPV4`, together with the private `.local/secrets/router_password` file, seed initial connection settings. Once connections are saved in the UI, the private `.local/data/console.connections.json` takes precedence. Do not edit the seed file expecting it to replace a UI-saved password. Password replacement invalidates old router cookies while retaining temporary-access restoration plans.
@@ -40,6 +40,57 @@ It durably saves the complete observed policy and the desired mode/deadline befo
 Private snapshots, intent records and per-router locks persist under `.local/data/firewall/`, alongside the database mount. Interrupted enables are restored conservatively, including an uncommitted persistent enable. Committed persistent modes survive restart. Do not delete the state files while access is allowed or switch the configured router/camera identity during an open window.
 
 Do not edit router ACLs, run the standalone CLI, or operate another controller concurrently with the console. The service serializes its own requests and worker, but the firmware provides no atomic compare-and-delete transaction with other administrators; an external edit can still race an indexed deletion. On policy drift, the console reports unknown rather than overwriting whole ACL lists. A restore may put the camera deny back but still report drift because other rules differ.
+
+## Explicit service-destination migration after DHCP changes
+
+SQLite does not control these live ACLs. Once named-router monitoring is current,
+firewall observation also reports candidate stale service destinations in Settings
+and the API log. This is a proposal, not proof of ownership or permission to apply;
+Internet-block status remains separate from ingress-policy health. Rebuild the API
+to enable this new observation logic. No automatic-apply policy is enabled.
+
+For the adopted three-service layout (TCP 8554, 2020, 1024), review the exact diff
+from the deployment checkout using the same persisted data directory:
+
+```sh
+.venv/bin/python scripts/migrate_firewall.py --from-ip 192.168.1.46 --to-ip 192.168.1.42
+# Only after review/adoption, repeat with the printed approval digest:
+.venv/bin/python scripts/migrate_firewall.py --from-ip 192.168.1.46 --to-ip 192.168.1.42 --approve DIGEST
+```
+
+`--to-ip` explicitly authorizes sending saved router credentials to that management
+address. This standalone administrative command never launches the configured app,
+changes saved credentials/URLs, or reads/writes SQLite. `--data-dir` must point to
+the **same physical volume** used by the API, so their existing router lock is shared.
+Do not use the uncoordinated root-level reference CLI concurrently.
+
+Application requires the saved policy to match all four live ACL tables, a blocked
+camera, no outstanding access window, complete allow-then-deny service groups,
+and matching return exceptions. Wildcard/subnet overlaps or unrelated suffix rules
+require manual review. Approval binds the complete policy, snapshot and access
+intent; it is not a reusable permission for different rules or a different address.
+
+The append/delete-only firmware is handled by appending three target service guards
+and verifying capacity/readback **before any deletion**. Only the adopted ingress
+suffix is replaced behind those guards; guards are removed only once all replacement
+allows and denies are verified. No camera-side rule or other ACL is written. Authorized
+clients briefly lose service access. External administrators can still race an indexed
+delete because firmware has no atomic compare-and-swap; coordinate all other writers.
+
+A private `*.rules.migration.json` journal is fsynced before mutations and at every
+verified step. Any mismatch/failure stops further writes; it never clears a list,
+replays a request automatically, or guesses a rollback. Inspect the router/journal,
+then explicitly use the **original** arguments/digest plus `--resume` to continue
+from an exact known intermediate state. If management moved again, `--connect-ip`
+with `--resume` separately authorizes that new transport; the original approved
+ACL target is unchanged and needs a subsequent migration to the current address.
+
+On completion, both active `before` and `off` restoration policies contain only the
+new service destinations; their router identity/lock key and access intent remain
+unchanged. Historical pre-migration PTZ/event rollback records must be marked
+superseded and archived, never replayed over the new policy. The journal's original
+policy is historical evidence, not an instruction to restore old destinations.
+
 
 ## Verification and limitations
 

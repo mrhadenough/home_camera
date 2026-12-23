@@ -15,6 +15,7 @@ import time
 from urllib.parse import urlsplit
 
 from .router_firewall import FirewallError, Page, Router, normalize_router
+from .router_network import private_ipv4
 
 
 class DiscoveryError(ValueError):
@@ -27,6 +28,25 @@ class DiscoveredCamera:
     rtsp_url: str
     onvif_url: str = ""
     events_origin: str = ""
+    # Port mappings are static: they exist while the camera is unplugged. Only
+    # the router's client list shows presence. None means it cannot be determined.
+    connected: bool | None = None
+
+
+def camera_connected(page: Page, camera_ipv4: str) -> bool | None:
+    """Read the firmware's Connected Clients table, never its DHCP reservations."""
+    for table in page.tables:
+        if not table or table[0][:3] != ["MAC Address", "IP Address", "Device Name"]:
+            continue
+        rows = table[1:]
+        if rows == [["No clients connected"]]:
+            return False
+        addresses = [row[1] for row in rows if len(row) >= 3]
+        if camera_ipv4 in addresses:
+            return True
+        # Firmware lists at most 8 clients, and shows "-" before DHCP completes.
+        return None if not addresses or len(addresses) >= 8 or "-" in addresses else False
+    return None
 
 
 def camera_from_mappings(page: Page, router_url: str, camera_ipv4: str = "") -> DiscoveredCamera:
@@ -95,7 +115,8 @@ def camera_from_mappings(page: Page, router_url: str, camera_ipv4: str = "") -> 
     if len(event_ports) > 1:
         raise DiscoveryError("Multiple event mappings found; use explicit endpoints")
     events = f"http://{authority}:{next(iter(event_ports))}" if event_ports else ""
-    return DiscoveredCamera(target, f"rtsp://{authority}:{next(iter(ports))}/stream1", onvif, events)
+    return DiscoveredCamera(target, f"rtsp://{authority}:{next(iter(ports))}/stream1", onvif, events,
+                            camera_connected(page, target))
 
 
 def discover_camera(router_url: str, camera_ipv4: str = "", router_password: str | None = None,
@@ -211,7 +232,20 @@ def _router_candidate(address: str, timeout: float):
     return None
 
 
-def scan_routers(network: str, timeout: float = 0.6):
+def scan_networks(*addresses) -> list[str]:
+    """The /24s around already-known private addresses; names and public IPs are ignored."""
+    found = []
+    for address in addresses:
+        try:
+            network = str(ipaddress.IPv4Network(f"{private_ipv4(address)}/24", strict=False))
+        except ValueError:
+            continue
+        if network not in found:
+            found.append(network)
+    return found
+
+
+def scan_routers(network: str, timeout: float = 0.6, *, workers: int = 16):
     """Explicit, bounded RFC1918 LAN scan. Candidates are NOT trusted devices.
 
     This cannot traverse the ESP32's NAT to find the camera itself. No stored
@@ -227,6 +261,6 @@ def scan_routers(network: str, timeout: float = 0.6):
             raise ValueError
     except (ValueError, TypeError):
         raise DiscoveryError("Scan requires an explicit RFC1918 IPv4 subnet of /24 or smaller and a 0.1–3s timeout") from None
-    with ThreadPoolExecutor(max_workers=16) as pool:
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         found = pool.map(lambda host: _router_candidate(str(host), timeout), subnet.hosts())
         return [candidate for candidate in found if candidate is not None]

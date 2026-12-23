@@ -22,7 +22,7 @@ beforeEach(() => {
 async function openConsole() {
   render(<App />)
   await screen.findByRole('heading', { name: 'Camera' })
-  await waitFor(() => expect(screen.queryByText('Checking connection…')).not.toBeInTheDocument())
+  await waitFor(() => expect(screen.queryByText('Checking the camera…')).not.toBeInTheDocument())
 }
 async function openLogin() {
   overrides['/api/session'] = () => response({}, 401)
@@ -82,7 +82,7 @@ describe('Camera console', () => {
     overrides['/api/camera'] = () => response(liveCamera)
     overrides['/api/ptz'] = () => response({}, 403)
     let rejectFirewall = false
-    overrides['/api/camera-internet'] = () => rejectFirewall ? response({}, 403) : response({ configured: true, access: 'blocked', mode: 'blocked', restore_at: null, message: 'Fixture' })
+    overrides['/api/camera-internet'] = () => rejectFirewall ? response({}, 403) : response({ configured: true, access: 'allowed', mode: 'persistent', restore_at: null, message: 'Fixture' })
     if (target === 'logout') overrides['/api/logout'] = () => response({}, 403)
     const user = userEvent.setup()
     await openConsole()
@@ -93,9 +93,9 @@ describe('Camera console', () => {
     else if (target === 'logout') await user.click(screen.getByRole('button', { name: 'End session' }))
     else {
       await user.click(screen.getByRole('button', { name: 'Settings' }))
-      await waitFor(() => expect(screen.getByRole('button', { name: 'Block Internet now' })).toBeEnabled())
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Block internet' })).toBeEnabled())
       rejectFirewall = true
-      await user.click(screen.getByRole('button', { name: 'Block Internet now' }))
+      await user.click(screen.getByRole('button', { name: 'Block internet' }))
     }
     await screen.findByRole('heading', { name: 'Session ended' })
     expect(screen.queryByLabelText('Password')).not.toBeInTheDocument()
@@ -172,7 +172,7 @@ describe('Camera console', () => {
     expect(screen.getByRole('button', { name: 'Refresh recordings' })).toBeEnabled()
     await user.click(screen.getByRole('button', { name: 'Settings' }))
     expect(screen.getByRole('heading', { name: 'Settings' })).toBeInTheDocument()
-    expect(screen.getByText('OK · demo API only')).toBeInTheDocument()
+    expect(screen.getByText('Running')).toBeInTheDocument()
     expect(screen.getByText('0.1.0')).toBeInTheDocument()
     expect(window.location.pathname).toBe('/')
     expect(window.location.hash).toBe('')
@@ -234,15 +234,6 @@ describe('Camera console', () => {
     expect(fetchMock).toHaveBeenCalledWith('/api/logout', expect.objectContaining({ method: 'POST', headers: { Accept: 'application/json', 'X-CSRF-Token': 'test-csrf-token' } }))
   })
 
-  it('does not present a healthy API as a verified camera in settings', async () => {
-    const user = userEvent.setup()
-    await openConsole()
-    await user.click(screen.getByRole('button', { name: 'Settings' }))
-    const identity = screen.getByRole('heading', { name: 'Camera identity' }).closest('section')!
-    expect(within(identity).getByText('Hardware verified').nextElementSibling).toHaveTextContent('No')
-    expect(screen.getByText('A healthy API does not indicate a connected or working camera.')).toBeInTheDocument()
-  })
-
   it('integrates live configuration, safe actual identity, manual camera refresh and unchanged Settings firewall', async () => {
     mockStreamingBrowser()
     overrides['/api/camera'] = () => response({ ...liveCamera, model: '<img src=x onerror=alert(1)>', hardware_version: 'Reported hardware' })
@@ -266,12 +257,11 @@ describe('Camera console', () => {
     await waitFor(() => expect(fetchMock.mock.calls.filter(([url]) => url === '/api/camera')).toHaveLength(2))
     expect(MockSocket.instances).toHaveLength(1)
     await user.click(screen.getByRole('button', { name: 'Settings' }))
-    const identity = screen.getByRole('heading', { name: 'Camera identity' }).closest('section')!
+    const identity = screen.getByRole('heading', { name: 'Camera and server' }).closest('section')!
     expect(within(identity).getByText('<img src=x onerror=alert(1)>')).toBeInTheDocument()
     expect(identity.querySelector('img')).toBeNull()
     expect(within(identity).getByText('Reported hardware')).toBeInTheDocument()
-    expect(screen.getByText('OK · live API')).toBeInTheDocument()
-    expect(await screen.findByRole('heading', { name: 'Camera Internet firewall' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Camera internet access' })).toBeInTheDocument()
     expect(fetchMock.mock.calls.filter(([url]) => url === '/api/camera-internet')).toHaveLength(1)
     expect(MockSocket.instances[0].close).toHaveBeenCalledOnce()
     const afterSettings = nonDiagnosticCalls()
@@ -285,9 +275,8 @@ describe('Camera console', () => {
     overrides['/api/system'] = () => response({ mode: 'live', camera_configured: true, recording_armed: true, storage: { configured: true }, version: 'test' })
     await openConsole()
     await user.click(screen.getByRole('button', { name: 'Settings' }))
-    expect(screen.getByText('Recording armed').nextElementSibling).toHaveTextContent('Yes · motion clips armed · server reported')
+    expect(screen.getByText('Recording on motion').nextElementSibling).toHaveTextContent('Ready')
     expect(await screen.findByRole('checkbox', { name: 'Record on motion' })).toBeInTheDocument()
-    expect(screen.getByText(/Auto tracking and person detection are camera-side/)).toBeInTheDocument()
   })
 
   it('loads the recording library again on History entry and reports configured storage without arming automatic recording', async () => {
@@ -301,8 +290,7 @@ describe('Camera console', () => {
     await user.click(screen.getByRole('button', { name: 'History' }))
     expect(await screen.findByText('Manual · ready')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Settings' }))
-    expect(screen.getByText('Configured · server reported')).toBeInTheDocument()
-    expect(screen.getByText('Recording armed').nextElementSibling).toHaveTextContent('No · motion clips not armed')
+    expect(screen.getByText('Recording on motion').nextElementSibling).toHaveTextContent('Not active')
     expect(await screen.findByText('4.0 KiB')).toBeInTheDocument()
     expect(screen.getByText('Recording storage configured').nextElementSibling).toHaveTextContent('Yes')
   })

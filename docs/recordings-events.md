@@ -4,7 +4,7 @@ Native events and automatic motion clips are **default-off**. Server recording i
 
 ## Manual recording
 
-Open **Settings → Camera features** to control **Server recording**, **ONVIF motion events**, **Record on motion**, and pan/tilt speed. Expand **Recording limits** to choose clip length, storage budget, free-space reserve, and retention. Click **Save settings**; changes apply without restarting. Turning off recording stops the active clip. Turning off events or recording also disarms motion clips; disabling only motion triggers allows an already-running clip to finish.
+Open **Settings → Recording and movement** to control **Recording**, **Motion history**, **Record on motion**, and pan/tilt speed. Expand **Recording limits** to choose clip length, storage budget, free-space reserve, and retention. Click **Save settings**; changes apply without restarting. Turning off recording stops the active clip. Turning off events or recording also disarms motion clips; disabling only motion triggers allows an already-running clip to finish.
 
 Preferences live in `.local/data/console.sqlite3` and survive browser/API restarts. Legacy `ONVIF_EVENTS_ENABLED`, `MOTION_RECORDING_ENABLED`, `PTZ_VELOCITY`, and recording-policy environment values seed the first preferences only; saved UI settings take precedence. Existing defaults remain 300 seconds, 2 GiB budget, 256 MiB free-space reserve, and seven days. Limit changes are rejected while a clip is active/finalizing. Lower retention/storage limits may delete older completed clips on the next maintenance pass.
 
@@ -37,7 +37,7 @@ File serving holds an already-validated regular-file inode; symlink swaps/deleti
 
 ## Optional native ONVIF event history
 
-Enable **Settings → ONVIF motion events** and save only when intentionally testing delivery. The existing ONVIF Camera Account/2020 mapping is used; no camera credential or firewall mapping is created. Leave events off while the camera is disabled. Switching off cancels the subscription; switching back on starts a fresh consumer without restarting the API.
+Enable **Settings → Motion history** and save only when intentionally testing delivery. The existing ONVIF Camera Account/2020 mapping is used; no camera credential or firewall mapping is created. Leave events off while the camera is disabled. Switching off cancels the subscription; switching back on starts a fresh consumer without restarting the API.
 
 One separate bounded client discovers the Events service, creates a PullPoint lease, pulls bounded batches, renews before expiry, and best-effort unsubscribes during shutdown/recovery. Failures back off from one to thirty seconds. Addresses reported by the camera are rewritten to explicitly configured origins; only validated ONVIF paths/subscription identifiers/reference parameters and the Tapo root subscription form `/event-<digits>_<digits>` are accepted. No redirect, environment proxy, entity expansion or arbitrary browser command channel is added. Device clock alignment is read-only. Event long-poll budgets do not extend motor command limits.
 
@@ -47,7 +47,7 @@ History refresh is manual/on-entry. A subscribed connection does not prove that 
 
 ### Tapo event port behind the ESP32
 
-The tested C200C returns a PullPoint address on **camera TCP 1024**, with a root path such as `/event-1024_1024`; control/discovery stays on TCP 2020. Rewriting that subscription onto port 2020 causes event polls to time out even though video and PTZ work. Set **Settings → Camera & router connections → ONVIF events origin** to `http://ESP_UPLINK_IP:EVENT_PORT`, then recreate API and media as indicated. Legacy `ONVIF_EVENTS_ORIGIN` only seeds this value before the first connection save. Use the same host and scheme as the saved ONVIF endpoint, without a path or credentials. The app never follows an advertised host or port automatically. Blank preserves the existing single-origin behavior.
+The tested C200C returns a PullPoint address on **camera TCP 1024**, with a root path such as `/event-1024_1024`; control/discovery stays on TCP 2020. Rewriting that subscription onto port 2020 causes event polls to time out even though video and PTZ work. Set **Settings → ONVIF events origin** to `http://ESP_UPLINK_IP:EVENT_PORT`, then recreate API and media as indicated. Legacy `ONVIF_EVENTS_ORIGIN` only seeds this value before the first connection save. Use the same host and scheme as the saved ONVIF endpoint, without a path or credentials. The app never follows an advertised host or port automatically. Blank preserves the existing single-origin behavior.
 
 Before enabling the ESP32 **STA TCP `EVENT_PORT → CAMERA_IP:1024`** mapping, install an ordered `to_esp` TCP Allow from **SERVER_IP only** to `ESP_UPLINK_IP:EVENT_PORT`, followed by a Deny for other sources; add a `to_ap` return Allow from `CAMERA_IP:1024` to `SERVER_IP:*` before the existing camera catch-all Deny. Preserve RTSP/control rules and the Internet block; no UDP or public-WAN forwarding is required. Follow the [fail-closed insertion/capacity procedure](ESP32_CAMERA_SETUP.md#troubleshooting-and-safe-changes), and migrate managed firewall snapshots if changing a policy managed by this console.
 
@@ -57,7 +57,7 @@ The operator-authorized mapping and server-only ACLs are installed on this deplo
 ## Record native motion events on the server
 
 1. Configure recording storage and retention above. In live mode, verify one manual clip plays in History.
-2. Enable **ONVIF motion events**, save, and confirm a walk through the frame produces a **motion / active** event in History. If the camera only reports unknown topics, don't assume they are people or arm automatic clips.
+2. Enable **Motion history**, save, and confirm a walk through the frame produces a **motion / active** event in History. If the camera only reports unknown topics, don't assume they are people or arm automatic clips.
 3. Enable **Record on motion** and save. Trigger fresh motion, then look for a ready **motion** clip in History. Clips include available audio. To disarm, turn **Record on motion** off and save; event history can stay enabled. No restart is required.
 
 Only a fresh `Changed` active edge triggers capture; `Initialized` synchronization

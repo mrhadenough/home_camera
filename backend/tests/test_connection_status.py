@@ -1071,3 +1071,44 @@ def test_api_ready_watcher_diagnoses_actual_router_input_not_managed_policy_ip(a
             assert secret not in response.text
 
 
+
+
+@pytest.mark.parametrize("value,configuration", [
+    ("mse: stream not found", "waiting"),
+    # Camera-side failures carry the gateway's "streams:" prefix; they are not a missing gateway stream.
+    ('mse: streams: dial tcp 192.168.1.42:8554: connect: connection refused, exec: "ffmpeg": executable file not found', "ok"),
+    ("mse: streams: wrong response on DESCRIBE: 404 Not Found", "ok"),
+])
+def test_camera_failures_are_not_blamed_on_the_video_service(rig, value, configuration):
+    rig.gateway.packets = [json.dumps({"type": "error", "value": value})]
+    result = checks(asyncio.run(rig.diagnostics.status()))
+    assert result["configuration"]["status"] == configuration
+    assert result["video"]["status"] == ("waiting" if configuration == "waiting" else "error")
+
+
+def test_mapped_but_disconnected_camera_is_reported_offline_until_it_returns(mapped_rig, clock):
+    rig = mapped_rig
+    page = mapping_page([["STA", "TCP", "9554", "192.168.4.2", "554"]])
+    page.tables[0] = [["MAC Address", "IP Address", "Device Name", "Action"], ["No clients connected"]]
+    rig.router.page.return_value = page
+    rig.gateway.error = OSError(RAW_ERROR)
+    rig.onvif.check_connection.side_effect = RuntimeError(RAW_ERROR)
+
+    async def scenario():
+        result = checks(await rig.diagnostics.status())
+        assert result["discovery"]["title"] == "Camera offline" and result["discovery"]["status"] == "error"
+        assert result["credentials"]["status"] == "unknown" and result["video"]["status"] == "waiting"
+        rig.router.page.return_value = mapping_page()
+        clock.now += 13  # Sooner than the normal 60 second mapping cache.
+        assert checks(await rig.diagnostics.status())["discovery"]["status"] == "ok"
+
+    asyncio.run(scenario())
+
+
+def test_working_video_overrides_a_stale_client_list(mapped_rig):
+    page = mapping_page()
+    page.tables[0] = [["MAC Address", "IP Address", "Device Name", "Action"], ["No clients connected"]]
+    page.tables[1] = [["Interface", "Protocol", "Ext. Port", "Internal IP", "Int. Port"], ["STA", "TCP", "9554", "192.168.4.2", "554"]]
+    mapped_rig.router.page.return_value = page
+    result = checks(asyncio.run(mapped_rig.diagnostics.status()))
+    assert result["video"]["status"] == "ok" and result["discovery"]["status"] == "ok"

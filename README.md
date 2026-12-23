@@ -29,7 +29,7 @@ See [setup and development](docs/setup.md) for tests, password reset and deploym
 
 For trusted loopback/Tailscale-only access, the optional `APP_DISABLE_AUTH=1` flag skips console login while retaining session/Origin/CSRF checks. It does not disable camera authentication. Anyone reaching the console can view/control it; see [passwordless setup and access restrictions](docs/setup.md#optional-passwordless-console-on-loopback--tailscale).
 
-Configure the router origin, camera AP-side IPv4, and NAT router password in **Settings → Camera connection → Router & automatic discovery**. Enter the local Camera Account login/password; video/control/event endpoints are detected from the router mappings, with read-only effective addresses under **Connection details & audio**. Router changes apply immediately; camera changes require coordinated API/media recreation. See [Settings and environment configuration](docs/settings.md) and [ESP32 firewall control](docs/camera-firewall.md).
+To add the camera, open **Settings**, enter the router address, router password and the local Camera Account, and choose **Connect camera**. The camera and its ports are found from the router and applied automatically. See [Settings and environment configuration](docs/settings.md) and [ESP32 firewall control](docs/camera-firewall.md).
 
 
 ## Connect the camera

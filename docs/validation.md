@@ -4,6 +4,38 @@
 
 The operator confirms live video, microphone audio, manual video/audio recording, and working pan/tilt; 100% movement speed eliminated the noise on this camera and is now the default. Events and automatic motion clips remain default-off for new installations. Passwordless login remains an explicit deployment opt-in and does not disable camera authentication. Earlier offline-only notes below describe their historical test phases, not the latest authorized event-port investigation.
 
+## Authorized live service-ACL migration: .46 → .42
+
+Offline backend verification: **908 passed, 3 skipped**. New regressions cover exact
+changes/unchanged ACLs at every intermediate step, staged-deny enforcement, stale
+approval, incomplete groups and wildcard/CIDR overlaps, open-window refusal,
+capacity/no-op failures, lock contention, unexpected drift, ambiguous requests,
+fresh-instance resumption, journal/snapshot write failures, secret-free CLI output,
+and proposal-only monitoring across repeated address changes.
+
+With explicit operator authorization, authenticated live readback matched the saved
+blocked policy. Exactly **ten `to_esp` service destinations** moved from
+`192.168.1.46` to `192.168.1.42`, preserving the existing RTSP/ONVIF clients
+(`.43`, `.49`, `.39`), event client (`.43`), all ports/actions/order, the prefix
+monitor rule and all other ACLs. The existing per-router lock covered all 26
+append/delete steps and snapshot commitment; each step was read back. Temporary
+service denies guarded replacement; the camera Internet deny was never removed.
+Final independent readback matched the exact approved policy, and the deployed
+API reported **blocked**, with no restoration deadline.
+
+Both active restoration policies were reconciled without changing identity keys
+or the blocked access intent. Three obsolete PTZ/event rollback records were
+archived privately and replaced by non-restorable superseded markers. Existing
+TCP mappings remain 8554 → 554, 2020 → 2020, 1024 → 1024. No SQLite, credentials,
+Wi-Fi provisioning, camera movement, or Internet-access mode changes were made.
+
+**Camera connectivity is still unresolved:** the live router reports **zero AP
+clients**. The camera must rejoin its ESP32 Wi-Fi before stream/control/event
+acceptance is possible. Future automatic proposal code is implemented and tested
+but requires deployment of the rebuilt API; this environment has no Docker command
+or socket to perform that rebuild. The live ACL repair does not depend on it.
+
+
 ## Safe unattended recovery
 
 Offline verification: **679 backend tests passed, 3 optional tests skipped; 388 frontend tests passed; TypeScript and production build passed.** Coverage includes private/idempotent user-service installation, explicit mDNS trust, prerequisite failures, conflicting units/symlinks and safe disable; browser-independent camera/event recovery and shutdown; event startup retry without duplicate consumers or reviving cancelled workers; periodic firewall health observation with unchanged ACLs/restoration records; long-outage video recovery, diagnostics-only failures preserving playback/PTZ safety, initial network/HTTP recovery, hidden/offline suspension, and no mutation replay. Settings now displays the named router transport instead of the old saved IP when monitoring is enabled, preserves the policy URL on save, and explicitly warns when automatic routing is disabled.

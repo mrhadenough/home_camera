@@ -66,9 +66,21 @@ docker compose -f compose.yaml -f .local/router-discovery/compose.json logs --ta
 A one-shot `--once` is primarily a read-only diagnostic; it is not continuous
 monitoring. Keep the applying watcher running, preferably under systemd below.
 
+`make camera-discover` (`scripts/configure_camera.py --discover-only`) also honors
+an **existing applied override**, but only when the selected router origin matches
+the saved Settings origin (or `.env` origin without Settings). It validates the
+override and watcher freshness, then uses the current validated IPv4 directly for
+mapping requests and RTSP/ONVIF/event probes; host mDNS/`extra_hosts` is not needed.
+Output distinguishes the saved policy identity from the effective current router
+and camera endpoints. Stale, unavailable, mismatched or invalid monitoring fails
+closed: there is no fallback to the old saved IP. Files and saved identities remain
+unchanged. A different CLI/environment origin receives neither this transport nor
+saved router credentials; `--scan-network` remains an unauthenticated candidate
+scan and never uses the override to authorize a discovered address.
+
 ## Monitor in Settings
 
-After deployment/enabling, **Settings → Camera & router connections** shows:
+After deployment/enabling, **Settings** shows:
 
 - trusted hostname, active container IP, observed host IP, last check/change;
 - pending, unavailable/stale and application-error states;
@@ -180,6 +192,13 @@ Internet deny, rule ordering and managed snapshots. **The watcher never broadens
 clears or automatically rewrites those rules.** A current transport is not a policy
 audit. Router authentication, mappings, camera reservation and camera Wi-Fi still
 must work; a router reporting zero AP clients cannot route to a disconnected camera.
+
+The API's firewall observer now proposes stale service-destination migrations on
+fresh named transport, including after a restart or a second DHCP change. It never
+applies them automatically. Review/adopt the exact policy and explicitly authorize
+[guarded service migration](camera-firewall.md#explicit-service-destination-migration-after-dhcp-changes);
+unknown layouts/overlaps remain manual work. Deploy the rebuilt API for these new
+proposals; the host watcher's transport-only behavior is unchanged.
 
 For the reported `.46 → .42` change, the protected `/mappings` page returned a
 303 redirect to its login page. Candidate discovery now recognizes that exact

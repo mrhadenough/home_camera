@@ -2,26 +2,25 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, ApiError } from './api'
 import type { CameraInternetAction, CameraInternetStatus, Session } from './api'
 
-const unverified = 'Camera Internet state is not verified. Refresh status or inspect the router before assuming access is blocked or allowed.'
+const unverified = 'Could not confirm whether the camera has internet access. Check again before relying on it.'
 
 function statusLabel(status?: CameraInternetStatus) {
-  if (!status) return 'Unknown — not verified'
-  if (!status.configured || status.mode === 'not_configured') return 'Not configured — access unknown'
-  if (status.mode === 'blocked' && status.access === 'blocked') return 'Blocked — verified by server'
-  if (status.access === 'allowed' && status.mode === 'persistent') return 'Allowed — until manually blocked'
+  if (!status) return 'Unknown'
+  if (!status.configured || status.mode === 'not_configured') return 'Available after the camera is connected'
+  if (status.mode === 'blocked' && status.access === 'blocked') return 'Blocked'
+  if (status.access === 'allowed' && status.mode === 'persistent') return 'Allowed until you block it'
   if (status.access === 'allowed' && status.mode === 'temporary') {
-    if (status.restore_at === null || status.restore_at <= Date.now() / 1000) return 'Unknown — temporary deadline requires verification'
-    return 'Allowed — temporary'
+    if (status.restore_at === null || status.restore_at <= Date.now() / 1000) return 'Unknown — the time limit has passed'
+    return 'Allowed for a limited time'
   }
-  return 'Unknown — not verified'
+  return 'Unknown'
 }
 
 export default function CameraInternet({ session, onExpired }: { session: Session; onExpired: (notice?: string) => void }) {
   const [status, setStatus] = useState<CameraInternetStatus>()
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState('')
-  const [mode, setMode] = useState<'temporary' | 'persistent'>('temporary')
-  const [duration, setDuration] = useState(180)
+  const [choice, setChoice] = useState('180')
   const [acknowledged, setAcknowledged] = useState(false)
   const mounted = useRef(false)
   const active = useRef<AbortController | null>(null)
@@ -84,34 +83,30 @@ export default function CameraInternet({ session, onExpired }: { session: Sessio
   const canEnable = status?.configured && status.mode === 'blocked' && status.access === 'blocked'
   function enable() {
     if (busy || !canEnable || !acknowledged) return
-    void perform(mode === 'temporary'
-      ? { action: 'allow_temporary', duration_seconds: duration, confirm: true }
-      : { action: 'allow_persistent', confirm: true })
+    void perform(choice === 'persistent'
+      ? { action: 'allow_persistent', confirm: true }
+      : { action: 'allow_temporary', duration_seconds: Number(choice), confirm: true })
   }
 
   return <section className="card camera-internet" aria-labelledby="camera-internet-heading">
-    <div className="card-heading"><h2 id="camera-internet-heading">Camera Internet firewall</h2><span className="subtle-label">OPTIONAL ROUTER CONTROL</span></div>
-    <p className="muted">When configured on the server, these controls make real router firewall changes, not camera/video commands. Router addresses and credentials are managed only on the server.</p>
-    <p role="status">{busy ? 'Checking camera Internet state…' : statusLabel(status)}</p>
-    {status && !error && <p className="fine">{status.message}</p>}
-    {status?.mode === 'temporary' && status.restore_at !== null && <p className="fine">Scheduled block time (server): {new Date(status.restore_at * 1000).toLocaleString()}. A deadline is not proof that blocking succeeded.</p>}
+    <div className="card-heading"><h2 id="camera-internet-heading">Camera internet access</h2></div>
+    <p className="muted">Video here works without it. While it is blocked, the Tapo app can show the camera as offline.</p>
+    <p role="status"><strong>{busy && !status ? 'Checking…' : statusLabel(status)}</strong></p>
+    {status && !error && status.access === 'unknown' && <p className="fine">{status.message}</p>}
+    {status?.mode === 'temporary' && status.restore_at !== null && <p className="fine">Blocks again at {new Date(status.restore_at * 1000).toLocaleString()}.</p>}
     {error && <p className="error-message" role="alert">{error}</p>}
-    <p className="info-message" id="internet-warning">Allowing Internet may let the camera send telemetry and queued uploads to external services. Persistent access stays enabled until you manually block it.</p>
-    <p className="fine">Temporary windows close early on API restart or normal shutdown. The server monitors firewall health without an open browser and retries scheduled restoration after outages. Unknown or changed ACLs require review; monitoring never rewrites them. Persistent access survives API restarts.</p>
-    <fieldset disabled={busy || !canEnable} aria-describedby="internet-warning internet-enable-reason">
-      <legend>Choose Internet access</legend>
-      <label className="internet-choice"><input type="radio" name="internet-mode" checked={mode === 'temporary'} onChange={() => { setMode('temporary'); setAcknowledged(false) }} />Temporary access</label>
-      <label className="internet-duration">Temporary duration<select value={duration} disabled={busy || !canEnable || mode !== 'temporary'} onChange={e => { setDuration(Number(e.target.value)); setAcknowledged(false) }}>
-        <option value={180}>3 minutes (180 seconds)</option><option value={900}>15 minutes (900 seconds)</option><option value={3600}>1 hour (3600 seconds)</option>
-      </select></label>
-      <label className="internet-choice"><input type="radio" name="internet-mode" checked={mode === 'persistent'} onChange={() => { setMode('persistent'); setAcknowledged(false) }} />Persistent — until manually blocked</label>
-      <label className="internet-choice"><input type="checkbox" checked={acknowledged} onChange={e => setAcknowledged(e.target.checked)} />I acknowledge the telemetry and queued upload risk and want to enable Internet access.</label>
-    </fieldset>
-    <p className="fine" id="internet-enable-reason">Enabling requires server-verified blocked access and your explicit acknowledgement. Status refreshes automatically every 10 seconds while Settings is visible and online. Automatic checks never enable Internet access or replay your commands.</p>
-    <div className="internet-actions">
-      <button className="primary" disabled={busy || !canEnable || !acknowledged} onClick={enable}>Enable Internet access</button>
-      <button disabled={busy || !status?.configured} onClick={() => { if (status?.configured) void perform({ action: 'block' }) }}>Block Internet now</button>
-      <button disabled={busy} onClick={() => { void perform() }}>Refresh status</button>
-    </div>
+    {status?.configured && <>
+      {canEnable && <fieldset disabled={busy}>
+        <legend className="sr-only">Allow internet access</legend>
+        <label className="internet-duration">Allow for<select value={choice} onChange={e => { setChoice(e.target.value); setAcknowledged(false) }}>
+          <option value="180">3 minutes</option><option value="900">15 minutes</option><option value="3600">1 hour</option><option value="persistent">Until I block it</option>
+        </select></label>
+        <label className="internet-choice"><input type="checkbox" checked={acknowledged} onChange={e => setAcknowledged(e.target.checked)} />I understand the camera may send data to TP-Link while this is on.</label>
+      </fieldset>}
+      <div className="internet-actions">
+        {canEnable ? <button className="primary" disabled={busy || !acknowledged} onClick={enable}>Allow internet</button>
+          : <button className="primary" disabled={busy} onClick={() => { void perform({ action: 'block' }) }}>Block internet</button>}
+      </div></>}
+    {error && <button disabled={busy} onClick={() => { void perform() }}>Check again</button>}
   </section>
 }

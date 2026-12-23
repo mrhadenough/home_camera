@@ -103,11 +103,11 @@ To disable the exception, set `APP_ALLOW_INSECURE_HTTP=0`, configure a working H
 
 ## Optional camera Internet toggle
 
-Open **Settings → Camera & router connections** to enter the router origin, camera AP-side IPv4, and router password. These changes apply immediately. Settings also offers temporary access with server-side restoration, persistent access until manually disabled, and immediate blocking. Defaults remain disabled. See [camera firewall setup and limitations](camera-firewall.md) before enabling it. Camera telemetry and queued uploads can resume as soon as access is allowed.
+Connect the camera in **Settings** first. **Camera internet access** then offers temporary access with server-side restoration, persistent access until manually disabled, and immediate blocking. Defaults remain disabled. See [camera firewall setup and limitations](camera-firewall.md) before enabling it. Camera telemetry and queued uploads can resume as soon as access is allowed.
 
 ## Optional live camera and controls
 
-Enter the existing local Camera Account login/password and RTSP/ONVIF endpoints in **Settings → Camera & router connections**, then recreate API and media together as indicated. `make camera-discover` remains a read-only way to find the ESP32 endpoints. Before the first UI connection save, `make camera-connect` can also provision a legacy secret revision. See [Settings/environment migration](settings.md) and [live camera setup](live-camera.md). No camera movements occur during setup or discovery.
+Open **Settings**, enter the router address, its password and the local Camera Account, then choose **Connect camera**. The camera's addresses are found and applied automatically. `make camera-discover` remains a read-only way to find the ESP32 endpoints. Before the first UI connection save, `make camera-connect` can also provision a legacy secret revision. See [Settings/environment migration](settings.md) and [live camera setup](live-camera.md). No camera movements occur during setup or discovery.
 
 ## Local development
 

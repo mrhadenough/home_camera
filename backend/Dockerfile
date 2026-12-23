@@ -10,4 +10,4 @@ RUN pip install --no-cache-dir --require-hashes -r requirements.lock
 COPY camera_console ./camera_console
 USER 1000:1000
 EXPOSE 8000
-CMD ["uvicorn", "camera_console.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--no-proxy-headers", "--no-access-log", "--ws-max-size", "4096", "--ws-max-queue", "2"]
+CMD ["uvicorn", "camera_console.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--no-proxy-headers", "--no-access-log", "--timeout-graceful-shutdown", "10", "--ws-max-size", "4096", "--ws-max-queue", "2"]

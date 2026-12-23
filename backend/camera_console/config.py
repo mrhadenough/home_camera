@@ -38,6 +38,8 @@ class Settings:
     onvif_events_origin: str = ""
     onvif_events_enabled: bool = False
     motion_recording_enabled: bool = False
+    # Set only where a supervisor (Compose restart policy) starts the API again.
+    self_restart: bool = False
 
     def __post_init__(self) -> None:
         if type(self.ptz_velocity) not in (int, float) or not 0.1 <= self.ptz_velocity <= 1:
@@ -161,4 +163,5 @@ class Settings:
             onvif_events_origin=os.getenv("ONVIF_EVENTS_ORIGIN", ""),
             onvif_events_enabled=os.getenv("ONVIF_EVENTS_ENABLED", "0") == "1",
             motion_recording_enabled=os.getenv("MOTION_RECORDING_ENABLED", "0") == "1",
+            self_restart=os.getenv("APP_SELF_RESTART", "0") == "1",
         )

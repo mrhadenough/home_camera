@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from './api'
-import type { ConnectionUpdate } from './api'
+import type { ConnectRequest } from './api'
 import { connectionSettings, featureSettings, response, session } from './test-fixtures'
 
 let fetchMock: ReturnType<typeof vi.fn<typeof fetch>>
-const update: ConnectionUpdate = { ...connectionSettings.values, router_password: null, camera_password: null }
+const request: ConnectRequest = { router_url: '192.168.1.42', router_password: null, camera_username: 'user', camera_password: 'new', camera_ipv4: '', transcode_audio: true }
+const connected = { ...connectionSettings, applying: true }
 beforeEach(() => {
   fetchMock = vi.fn<typeof fetch>(async () => response(connectionSettings))
   vi.stubGlobal('fetch', fetchMock)
@@ -21,18 +22,14 @@ describe('connection settings API boundary', () => {
     expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(true)
   })
 
-  it.each([
-    { router_password: null, camera_password: null },
-    { router_password: 'replace-router', camera_password: 'replace-camera' },
-    { router_password: '', camera_password: '' },
-  ])('sends full flat values and explicit secret semantics %j', async passwords => {
+  it('connects with CSRF, revision and cancellation', async () => {
     const controller = new AbortController()
-    const payload = { ...update, ...passwords }
-    await expect(api.setConnections(payload, session.csrf_token, 42, controller.signal)).resolves.toEqual(connectionSettings)
-    expect(fetchMock).toHaveBeenCalledWith('/api/settings/connections', expect.objectContaining({
-      method: 'PUT', credentials: 'same-origin', cache: 'no-store',
+    fetchMock.mockResolvedValue(response(connected))
+    await expect(api.connect(request, session.csrf_token, 42, controller.signal)).resolves.toEqual(connected)
+    expect(fetchMock).toHaveBeenCalledWith('/api/settings/connect', expect.objectContaining({
+      method: 'POST', credentials: 'same-origin', cache: 'no-store',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-Token': session.csrf_token, 'If-Match': '42' },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(request),
     }))
     controller.abort()
     expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(true)
@@ -51,34 +48,29 @@ describe('connection settings API boundary', () => {
     { ...connectionSettings, values: { ...connectionSettings.values, router_password: 'must-not-be-returned' } },
     { ...connectionSettings, values: [] }, { ...connectionSettings, values: {} },
   ]
-  it.each(invalidResponses)('rejects malformed or unredacted GET and PUT responses %#', async value => {
+  it.each(invalidResponses)('rejects malformed or unredacted settings responses %#', async value => {
     fetchMock.mockImplementation(async () => response(value))
     await expect(api.connections()).rejects.toThrow('No camera state has been assumed')
-    await expect(api.setConnections(update, session.csrf_token, 0)).rejects.toThrow('No camera state has been assumed')
+    fetchMock.mockImplementation(async () => response(value && typeof value === 'object' ? { ...value, applying: true } : value))
+    await expect(api.connect(request, session.csrf_token, 0)).rejects.toThrow('No camera state has been assumed')
   })
 
   it.each([
-    {}, { ...update, router_password: 1 }, { ...update, camera_password: false },
-    { ...update, camera_mode: 'live', camera_password: '' },
-    { ...update, revision: 1 }, { ...update, transcode_audio: 'true' },
-    { ...update, values: connectionSettings.values },
-  ])('rejects malformed requests before fetch %#', value => {
-    expect(() => api.setConnections(value as ConnectionUpdate, session.csrf_token, 0)).toThrow('Invalid connection settings')
-    expect(fetchMock).not.toHaveBeenCalled()
+    [{ detail: 'Enter the router password' }, 422, 'Enter the router password.'],
+    [{ detail: 'Invalid request' }, 422, 'Server request failed (422)'],
+    [{ detail: { secret: 'x' } }, 422, 'Server request failed (422)'],
+    [{ detail: 'secret exception' }, 500, 'Server request failed (500)'],
+  ] as const)('shows only written advice from setup endpoints %#', async (body, status, text) => {
+    fetchMock.mockResolvedValue(response(body, status))
+    await expect(api.connect(request, session.csrf_token, 0)).rejects.toMatchObject({ status, message: expect.stringContaining(text) })
   })
 
-  it('requires a valid revision and CSRF token without changing FeatureSettings', async () => {
-    expect(() => api.setConnections(update, '', 0)).toThrow('CSRF')
-    for (const revision of [-1, 0.1, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
-      expect(() => api.setConnections(update, session.csrf_token, revision)).toThrow('revision')
-    }
-    expect(fetchMock).not.toHaveBeenCalled()
-    fetchMock.mockResolvedValueOnce(response(featureSettings))
-    await expect(api.settings()).resolves.toEqual(featureSettings)
-  })
-
-  it.each([401, 403, 409, 422, 503])('retains HTTP %s but never renders raw server errors', async status => {
-    fetchMock.mockResolvedValue(response({ detail: 'secret exception' }, status))
-    await expect(api.setConnections(update, session.csrf_token, 0)).rejects.toMatchObject({ status, message: expect.not.stringContaining('secret exception') })
+  it('never renders raw errors from other endpoints, and accepts only plain router addresses', async () => {
+    fetchMock.mockResolvedValueOnce(response({ detail: 'secret exception' }, 422))
+    await expect(api.connections()).rejects.toMatchObject({ message: expect.not.stringContaining('secret') })
+    fetchMock.mockResolvedValueOnce(response({ routers: ['http://192.168.1.42'] }))
+    await expect(api.findRouter('', session.csrf_token)).resolves.toEqual({ routers: ['http://192.168.1.42'] })
+    fetchMock.mockResolvedValueOnce(response({ routers: ['javascript:alert(1)'] }))
+    await expect(api.findRouter('', session.csrf_token)).rejects.toThrow('No camera state has been assumed')
   })
 })

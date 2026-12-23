@@ -1,8 +1,8 @@
 # Settings and environment configuration
 
-## Camera & router connections
+## Overview
 
-Open **Settings → Camera & router connections**. Configure the NAT router origin,
+Open **Settings**. Configure the NAT router origin,
 the camera's AP-side IPv4 address, and the router administrator password. Router
 changes apply immediately. Existing HTTP login support posts `login_password`
 to the router and keeps its session cookies on the server; passwords never go
@@ -12,54 +12,52 @@ Replacement credentials are verified with read-only router requests before savin
 or discarding the working client. An unreachable router or failed login rejects
 the replacement; existing restoration plans and credentials remain in place.
 
-**Open router firewall** opens the configured router transport's `/firewall` page
-in a separate browser tab. When the dynamic watcher is enabled, this uses its
-hostname rather than the old saved numeric origin; otherwise it uses the last
-successfully loaded/saved origin. It never uses unsaved form edits or includes
-credentials. Your browser needs direct LAN/VPN access; the router may require
-its own login. External edits can cause managed-policy drift; this link does
-not proxy the router or relax firewall checks.
+## Connect the camera
 
-`dns-sd -L esp32-nat-router _http._tcp` advertising port 80 corresponds to
-`http://esp32-nat-router.local`. Prefer the router's **reserved LAN IPv4 address**
-in Docker: host mDNS discovery does not mean containers can resolve `.local`.
-For DHCP changes, use the [host-side dynamic router watcher](dynamic-router.md).
-It refreshes matching API/media hostname mappings together and shows current
-observations in Settings, without changing saved credentials or firewall identity.
-A bare `.local` URL alone is not sufficient inside Docker.
+**Settings** shows one status line and, when something is needed, one form:
 
-With monitoring enabled, the read-only **Router URL** field displays the hostname
-transport (for example `http://esp32-nat-router.local`). The old numeric URL is
-kept under **Saved firewall restoration identity**, not presented as the current
-address or replaced in saved configuration. This preserves existing locks,
-snapshots and restoration plans; the discovery panel shows the actual active and
-observed IPs and freshness. If monitoring is not enabled, Settings explicitly
-warns that the field is only a saved literal destination, not an mDNS observation,
-and shows the one-time deployment-host enable command.
+1. **Router address**: the ESP32's LAN address, or **Find it for me**. Not shown when the
+   [host-side router watcher](dynamic-router.md) already follows the router.
+2. **Router password**: the ESP32 administration password.
+3. **Camera username/password**: the local **Camera Account** from the Tapo app
+   (Camera Settings → Advanced Settings → Camera Account), not the Tapo cloud login.
 
-The camera IPv4 field is the camera's address behind the NAT router, not the
-router uplink address. Saving connections never grants camera Internet access;
-use the separate acknowledged firewall controls. Before changing/disabling the
-router or camera IPv4, block and verify the current camera. Unknown/open policy
-prevents switching destinations so its restoration worker cannot be abandoned.
+**Connect camera** logs in to that router, reads its port mappings, finds the camera and
+its video/movement/event ports, saves, and restarts the camera services itself. Video is
+interrupted for a few seconds. Stop an active recording first; connecting is refused while
+one is running. **More options** holds the camera IP (only needed when several cameras are
+mapped) and sound conversion.
 
-Enter the existing **local Camera Account username/password** from the Tapo app,
-not the Tapo cloud account or console login. This updates the console's saved
-credentials; it does **not** create an account or change the camera's password.
-RTSP endpoints are credential-free and end in `/stream1` or `/stream2`; ONVIF
-endpoints are credential-free HTTP(S) URLs under `/onvif/`. Supply the actual
-ESP32 forwarded ports. Audio conversion can be enabled for browser-compatible
-AAC. An optional ONVIF events origin uses the same host/scheme as the ONVIF URL
-and an explicitly mapped/restricted event port; blank uses the control origin.
+**Camera offline** means the router answered but its connected-client list does not include
+the camera. Port mappings are static, so finding them never proved that a camera was there.
+Check camera power and its Wi-Fi; changing passwords or firewall rules will not help.
 
-Camera mode/endpoints/credentials/audio/event-origin changes are **saved but not
-active** until API and media are recreated together:
+Router search is started only by the button. It sends no credentials and covers at most two
+private `/24` networks around an address the console already knows (the typed or saved router
+address, the watcher's observation, or a numeric `APP_ORIGIN`). A new install opened through
+`localhost` or a DNS name knows none of these, so type the address once.
+
+Saved passwords are never sent to a new address: changing the router address requires the
+router password again, and changed camera ports or addresses require the camera password.
+Saving never grants camera Internet access. Before changing the router or camera, block and
+verify the current camera's Internet access; an open or unknown policy refuses the change so
+that a pending restoration cannot be abandoned.
+
+With the watcher enabled, the saved numeric router URL remains the firewall-policy identity
+while connections use the watched hostname. **Technical details** shows the addresses in use.
+
+### How changes are applied
+
+`APP_SELF_RESTART=1` (set in `compose.yaml`) lets the API exit cleanly after a camera change;
+the Compose restart policy starts it again with the new settings. The API then asks a gateway
+that is still running the previous camera to reload its configuration. If this does not finish,
+or without a restart policy, apply the saved settings on the server:
 
 ```sh
-docker compose up -d --force-recreate api media
+make camera-apply
 ```
 
-The UI shows a restart-required notice. Stop recording before recreation; streams
+Stop recording before a manual recreation; streams
 will disconnect and can be reconnected afterward. The API writes a matching
 private gateway configuration before its health check succeeds; media waits for
 that health check and reads only the dedicated gateway directory read-only.
@@ -112,8 +110,8 @@ above; subsequent feature-setting saves do not require recreation.
 | --- | --- | --- |
 | NAT router origin, camera AP IPv4 | `ESP32_ROUTER_URL`, `CAMERA_IPV4` | Immediate; old policy must be blocked before identity changes |
 | NAT router password | `ESP32_ROUTER_PASSWORD_FILE` | Immediate; no readback |
-| Demo/live mode, local account, RTSP/ONVIF URLs, audio conversion | `CAMERA_MODE`, `CAMERA_ACCOUNT_FILE`, legacy `CAMERA_CONFIG_REVISION` | Recreate API + media |
-| ONVIF events origin | `ONVIF_EVENTS_ORIGIN` | Recreate API + media |
+| Demo/live mode, local account, auto-detected RTSP/ONVIF endpoints, audio conversion | `CAMERA_MODE`, `CAMERA_ACCOUNT_FILE`, legacy `CAMERA_CONFIG_REVISION` | Recreate API + media |
+| Auto-detected ONVIF events origin | `ONVIF_EVENTS_ORIGIN` | Recreate API + media |
 | Recording/events/motion feature switches | `ONVIF_EVENTS_ENABLED`, `MOTION_RECORDING_ENABLED`; storage availability seeds recording | Immediate |
 | Pan/tilt speed | `PTZ_VELOCITY` | Next bounded movement |
 | Clip duration, storage budget/reserve, retention | `RECORDING_MAX_SECONDS`, `RECORDING_STORAGE_MAX_BYTES`, `RECORDING_MIN_FREE_BYTES`, `RECORDING_RETENTION_DAYS` | Immediate; stop active recording before limit changes |

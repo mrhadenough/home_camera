@@ -5,11 +5,13 @@ from typing import Literal
 import hmac
 from datetime import date as CalendarDate, datetime, timezone
 import logging
+import os
+import signal
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, WebSocket
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request, Response, WebSocket
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from urllib.parse import urlsplit
 
@@ -18,13 +20,14 @@ from .boundary import BodyLimitMiddleware
 from .camera import CameraAdapter, CameraStatus, CapabilityState, DemoCamera
 from .config import Settings
 from .firewall import CameraFirewall
-from .router_firewall import FirewallError, Router
+from .router_firewall import FirewallError, Router, normalize_router
+from .discovery import DiscoveryError, camera_from_mappings, scan_networks, scan_routers
 from .live_camera import CameraUnavailable, LiveCamera
 from .media import MediaRelay
 from .recordings import RecordingError, Recordings
 from .events import Events
 from .features import FeatureSettings, FeatureStore
-from .connections import ConnectionStore, ConnectionUpdate
+from .connections import ConnectionStore, ConnectionUpdate, origin
 from .connection_status import ConnectionDiagnostics, ConnectionStatus
 from .monitoring import RecoveryMonitor
 
@@ -75,6 +78,34 @@ class InternetAccessRequest(BaseModel):
 
 
 
+class ConnectRequest(BaseModel):
+    """What a person knows. Camera address, ports and mode are discovered."""
+    model_config = ConfigDict(extra="forbid")
+    router_url: str = Field(default="", max_length=2048)
+    router_password: SecretStr | None = Field(default=None, max_length=1024, repr=False)
+    camera_username: str = Field(default="", max_length=128)
+    camera_password: SecretStr | None = Field(default=None, max_length=1024, repr=False)
+    camera_ipv4: str = Field(default="", max_length=15)  # Only to choose between several cameras.
+    transcode_audio: bool | None = None
+
+
+class FindRouterRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    near: str = Field(default="", max_length=2048)
+
+
+def restart_process():
+    """Graceful exit; the supervisor starts the API again with the saved settings."""
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
+def host_of(value):
+    try:
+        return urlsplit(value if "://" in value else "http://" + value).hostname
+    except ValueError:
+        return None
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     connections = ConnectionStore(settings)
@@ -117,12 +148,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await asyncio.to_thread(events.configure, preferences.value)
         await asyncio.to_thread(events.start)
         async def pair_camera():
+            attempt = 0
             while not connections.paired:
                 try:
                     await asyncio.to_thread(connections.refresh_pair)
                 except (OSError, ValueError):
                     logging.getLogger(__name__).warning("Camera pairing marker could not be updated; automatic router cutover remains paused.")
                 if not connections.paired:
+                    # Media may still be running with the previous camera. Give a
+                    # reload time to finish before deciding that it needs another.
+                    if attempt % 10 == 0:
+                        await asyncio.to_thread(connections.reload_gateway)
+                    attempt += 1
                     await asyncio.sleep(1)
         pair_task = asyncio.create_task(pair_camera())
         recovery.start()
@@ -243,6 +280,88 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.put("/api/settings/connections", dependencies=[Depends(mutation)])
     def change_connections(payload: ConnectionUpdate, if_match: str | None = Header(default=None)):
+        return save_connections(payload, if_match)
+
+    @app.post("/api/settings/find-router", dependencies=[Depends(mutation)])
+    def find_router(payload: FindRouterRequest):
+        # Person-initiated, unauthenticated and limited to private /24s next to
+        # addresses already known here. Results are suggestions, not trusted devices.
+        network = connections.network.status()
+        networks = scan_networks(host_of(payload.near), host_of(connections.value.router_url),
+                                 network["observed_ipv4"], host_of(settings.origin))[:2]
+        if not networks:
+            raise HTTPException(422, "The console does not know your network yet. Enter the router address, for example 192.168.1.42")
+        return {"routers": [found["router_url"] for block in networks for found in scan_routers(block, workers=64)]}
+
+    @app.post("/api/settings/connect", dependencies=[Depends(mutation)])
+    def connect_camera(payload: ConnectRequest, background: BackgroundTasks, if_match: str | None = Header(default=None)):
+        with connections.lock:
+            if if_match != str(connections.revision):
+                raise HTTPException(412, "Connection settings changed; reload before saving")
+            previous = connections.value
+            managed = connections.network.hostname
+            try:
+                router_url = previous.router_url if managed or not payload.router_url.strip() else normalize_router(payload.router_url.strip())
+                new_router = origin(router_url) != origin(previous.router_url)
+            except (FirewallError, ValueError):
+                raise HTTPException(422, "Enter a valid router address, for example 192.168.1.42") from None
+            if not router_url:
+                raise HTTPException(422, "Enter the router address")
+            saved_password = previous.router_password.get_secret_value()
+            if new_router and saved_password and payload.router_password is None:
+                raise HTTPException(422, "Enter the router password for the new address")
+            if not payload.camera_username.strip() or (payload.camera_password is None and not previous.camera_password.get_secret_value()):
+                raise HTTPException(422, "Enter the Camera Account username and password from the Tapo app")
+            password = payload.router_password.get_secret_value() if payload.router_password is not None else saved_password
+            router = Router(router_url, password=password or None, timeout=3, connect_host=managed or None)
+            router.network_ready = connections.network.ready
+            try:
+                page = router.page("/mappings")
+            except FirewallError as error:
+                # Classify only the fixed local messages; never return wire text.
+                text = str(error)
+                if text.startswith("Router login required"):
+                    raise HTTPException(422, "Enter the router password") from None
+                if text.startswith("Router login failed"):
+                    raise HTTPException(422, "The router did not accept this password. Check it and try again in a minute") from None
+                raise HTTPException(502, "The router did not respond. Check its address and that it has power") from None
+            try:
+                try:
+                    found = camera_from_mappings(page, router_url, payload.camera_ipv4.strip())
+                except DiscoveryError:
+                    # Several cameras: keep using the one already chosen on this router.
+                    if payload.camera_ipv4.strip() or new_router or not previous.camera_ipv4:
+                        raise
+                    found = camera_from_mappings(page, router_url, previous.camera_ipv4)
+            except DiscoveryError as error:
+                text = str(error)
+                raise HTTPException(422, "More than one camera was found. Enter the camera IP address under More options"
+                                    if text.startswith("Multiple RTSP") else
+                                    "No camera was found. On the router's Mappings page, forward a port to camera port 554"
+                                    if text.startswith("No camera RTSP") else
+                                    "The router's port mappings could not be understood. Check its Mappings page") from None
+            stream = "/stream2" if previous.rtsp_url.endswith("/stream2") else "/stream1"
+            update = ConnectionUpdate(
+                router_url=router_url, camera_ipv4=found.camera_ipv4, camera_mode="live",
+                rtsp_url=found.rtsp_url.removesuffix("/stream1") + stream, onvif_url=found.onvif_url,
+                onvif_events_origin=found.events_origin if found.onvif_url else "",
+                camera_username=payload.camera_username.strip(),
+                transcode_audio=previous.transcode_audio if payload.transcode_audio is None else payload.transcode_audio,
+                router_password=payload.router_password, camera_password=payload.camera_password)
+            try:
+                value = connections.resolve(update)
+            except ValueError:
+                raise HTTPException(422, "The camera address changed. Enter the camera password again to use it") from None
+            changed = value.camera_key() != connections.active.camera_key()
+            if changed and settings.self_restart and recordings.active_id:
+                raise HTTPException(409, "Stop the current recording first, then connect again")
+            result = save_connections(update, if_match)
+            applying = changed and settings.self_restart
+            if applying:
+                background.add_task(restart_process)
+            return {**result, "applying": applying}
+
+    def save_connections(payload: ConnectionUpdate, if_match: str | None):
         nonlocal firewall
         with connections.lock:
             if if_match != str(connections.revision):

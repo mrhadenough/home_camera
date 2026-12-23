@@ -2,9 +2,9 @@
 
 ## Diagnostic order (no movement or firewall changes)
 
-1. Open the **web console**, not the go2rtc management UI. Under Settings,
-   **Open router firewall** opens the saved router directly in a new tab; it does
-   not proxy or authenticate the router. A browser on another network needs LAN/VPN
+1. Open the **web console**, not the go2rtc management UI. Settings names
+   the problem; **Camera offline** means the camera has left the router's Wi-Fi, so
+   power-cycle it first. The router's own pages open at its LAN address. A browser on another network needs LAN/VPN
    access. Do not expose the media/API containers through automatic reverse-proxy
    discovery; publish only the web edge.
 2. On the deployment host collect service state and safe API logs before rebooting:
@@ -44,7 +44,7 @@
    ACLs or granting camera Internet access. The console reports `unknown` when
    router/policy verification fails: a saved blocked intent is not current proof.
    See [the firewall guide](ESP32_CAMERA_SETUP.md).
-6. In Settings verify **Server recording**, **ONVIF motion events**, **Record on
+6. In Settings verify **Recording**, **Motion history**, **Record on
    motion**, and the separately mapped event origin. Saved feature preferences
    override legacy environment values. Camera connection changes require coordinated
    API/media recreation; code changes also need image rebuilding:

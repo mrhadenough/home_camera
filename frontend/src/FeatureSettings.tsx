@@ -32,6 +32,8 @@ export default function FeatureSettings({ session, onExpired, onSaved }: {
   function update<K extends keyof FeatureValues>(key: K, value: FeatureValues[K]) {
     if (!values) return
     const next = { ...values, [key]: value }
+    // Recording on motion needs both others: turn them on with it, and it off with them.
+    if (key === 'motion_recording_enabled' && value) next.recording_enabled = next.onvif_events_enabled = true
     if (!next.recording_enabled || !next.onvif_events_enabled) next.motion_recording_enabled = false
     setValues(next); setMessage(''); setError('')
   }
@@ -43,7 +45,7 @@ export default function FeatureSettings({ session, onExpired, onSaved }: {
     try {
       const data = await api.setSettings(values, session.csrf_token, settings.revision, request.signal)
       if (!request.signal.aborted) {
-        setSettings(data); setValues(data.values); setMessage('Settings saved. No restart needed.'); onSaved()
+        setSettings(data); setValues(data.values); setMessage('Settings saved.'); onSaved()
       }
     } catch (e) {
       if (!request.signal.aborted) {
@@ -54,20 +56,19 @@ export default function FeatureSettings({ session, onExpired, onSaved }: {
     finally { saving.current = false; if (!request.signal.aborted) setBusy(false) }
   }
   const toggles = [
-    ['recording_enabled', 'Server recording', 'Allow manual clips and motion clips. Turning this off stops the active clip.', settings?.availability.recording],
-    ['onvif_events_enabled', 'ONVIF motion events', 'Listen to camera events. This alone does not record video.', settings?.availability.events],
-    ['motion_recording_enabled', 'Record on motion', 'Automatically save a clip on a new motion event. Requires both switches above.', settings?.availability.events && settings?.availability.recording && values?.recording_enabled && values?.onvif_events_enabled],
+    ['recording_enabled', 'Recording', 'Save clips on this server. Turning this off stops the current clip.', settings?.availability.recording],
+    ['onvif_events_enabled', 'Motion history', 'List detected motion under History.', settings?.availability.events],
+    ['motion_recording_enabled', 'Record on motion', 'Save a clip automatically when the camera sees motion.', settings?.availability.events && settings?.availability.recording],
   ] as const
-  return <section className="card feature-settings"><div className="card-heading"><h2>Camera features</h2></div>
+  return <section className="card feature-settings"><div className="card-heading"><h2>Recording and movement</h2></div>
     {!values ? <>{!error && <p role="status">Loading settings…</p>}{error && <><p role="alert" className="error-message">{error}</p><button onClick={() => setAttempt(n => n + 1)}>Retry settings</button></>}</> :
       <form onSubmit={save}>
         <fieldset disabled={busy || needsReload}>
           {toggles.map(([key, label, description, available]) => <div className="feature-toggle" key={key}>
             <label><input type="checkbox" checked={values[key]} disabled={!available && !values[key]} onChange={e => update(key, e.target.checked)} />{label}</label>
-            <p className="fine">{description}{!available && key !== 'motion_recording_enabled' ? ' Requires server setup.' : ''}</p>
+            <p className="fine">{description}{!available ? ' Available after the camera is connected.' : ''}</p>
           </div>)}
           <label htmlFor="ptz-speed">Pan & tilt speed</label><input id="ptz-speed" type="range" min="0.1" max="1" step="0.1" value={values.ptz_velocity} disabled={!settings?.availability.ptz} onChange={e => update('ptz_velocity', Number(e.target.value))} /><span className="speed-value">{Math.round(values.ptz_velocity * 100)}%</span>
-          <p className="fine">Applies to the next step. Speed does not guarantee quieter movement.</p>
           <details className="advanced-settings"><summary>Recording limits</summary>
             <p className="fine">Lower storage or retention limits may delete older clips. Stop recording before changing these limits.</p>
             <div className="settings-fields">

@@ -118,7 +118,7 @@ class CameraFirewall:
 
     def status(self):
         if not self.configured:
-            return self.unknown("Configure the NAT router and camera IPv4 in Settings to enable this feature.", False)
+            return self.unknown("Connect the camera in Settings first.", False)
         try:
             with self.locked():
                 return self.status_locked()

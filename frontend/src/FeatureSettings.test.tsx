@@ -15,7 +15,7 @@ beforeEach(() => {
 async function open(props = {}) {
   const onSaved = vi.fn(), onExpired = vi.fn()
   const view = render(<FeatureSettings session={session} onSaved={onSaved} onExpired={onExpired} {...props} />)
-  await screen.findByRole('checkbox', { name: 'ONVIF motion events' })
+  await screen.findByRole('checkbox', { name: 'Motion history' })
   return { ...view, onSaved, onExpired }
 }
 
@@ -25,20 +25,18 @@ describe('Runtime settings', () => {
     const { onSaved } = await open()
     expect(screen.getByRole('slider', { name: 'Pan & tilt speed' })).toHaveValue('1')
     expect(screen.getByText('100%')).toBeInTheDocument()
-    expect(screen.getByRole('checkbox', { name: 'Record on motion' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Save settings' })).toBeDisabled()
-    await user.click(screen.getByRole('checkbox', { name: 'ONVIF motion events' }))
     await user.click(screen.getByRole('checkbox', { name: 'Record on motion' }))
+    expect(screen.getByRole('checkbox', { name: 'Motion history' })).toBeChecked() // Turned on with it.
     await user.click(screen.getByRole('button', { name: 'Save settings' }))
-    expect(await screen.findByRole('status')).toHaveTextContent('No restart needed')
+    expect(await screen.findByRole('status')).toHaveTextContent('Settings saved')
     expect(onSaved).toHaveBeenCalledOnce()
     expect(fetchMock).toHaveBeenLastCalledWith('/api/settings', expect.objectContaining({
       method: 'PUT', headers: expect.objectContaining({ 'X-CSRF-Token': session.csrf_token, 'If-Match': '0' }),
       body: JSON.stringify({ ...featureSettings.values, onvif_events_enabled: true, motion_recording_enabled: true }),
     }))
-    await user.click(screen.getByRole('checkbox', { name: 'Server recording' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Recording' }))
     expect(screen.getByRole('checkbox', { name: 'Record on motion' })).not.toBeChecked()
-    expect(screen.getByRole('checkbox', { name: 'Record on motion' })).toBeDisabled()
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
   })
 
@@ -65,8 +63,8 @@ describe('Runtime settings', () => {
     fetchMock.mockResolvedValueOnce(response({ ...featureSettings,
       values: { ...featureSettings.values, recording_enabled: false }, availability: { events: false, recording: false, ptz: false } }))
     await open()
-    expect(screen.getByRole('checkbox', { name: 'Server recording' })).toBeDisabled()
-    expect(screen.getByRole('checkbox', { name: 'ONVIF motion events' })).toBeDisabled()
+    expect(screen.getByRole('checkbox', { name: 'Recording' })).toBeDisabled()
+    expect(screen.getByRole('checkbox', { name: 'Motion history' })).toBeDisabled()
     expect(screen.getByRole('slider')).toBeDisabled()
     expect(screen.getByText('Recording limits').parentElement).not.toHaveAttribute('open')
     const count = fetchMock.mock.calls.length
@@ -81,7 +79,7 @@ describe('Runtime settings', () => {
     const onExpired = vi.fn()
     render(<FeatureSettings session={{ ...session, auth_disabled: true }} onExpired={onExpired} onSaved={vi.fn()} />)
     await user.click(await screen.findByRole('button', { name: 'Retry settings' }))
-    await user.click(await screen.findByRole('checkbox', { name: 'ONVIF motion events' }))
+    await user.click(await screen.findByRole('checkbox', { name: 'Motion history' }))
     fetchMock.mockResolvedValueOnce(response({}, 403))
     await user.click(screen.getByRole('button', { name: 'Save settings' }))
     await waitFor(() => expect(onExpired).toHaveBeenCalledOnce())
@@ -90,7 +88,7 @@ describe('Runtime settings', () => {
   it('does not duplicate pending saves or apply responses after unmount', async () => {
     const user = userEvent.setup()
     const { unmount, onSaved } = await open()
-    await user.click(screen.getByRole('checkbox', { name: 'ONVIF motion events' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Motion history' }))
     let resolve!: (value: Response) => void
     fetchMock.mockImplementationOnce(() => new Promise(r => { resolve = r }))
     await user.dblClick(screen.getByRole('button', { name: 'Save settings' }))
@@ -103,16 +101,16 @@ describe('Runtime settings', () => {
   it('shows a committed enable after a lost response rather than letting an old Off baseline hide it', async () => {
     const user = userEvent.setup()
     await open()
-    await user.click(screen.getByRole('checkbox', { name: 'ONVIF motion events' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Motion history' }))
     fetchMock.mockRejectedValueOnce(new TypeError('response lost'))
     await user.click(screen.getByRole('button', { name: 'Save settings' }))
     await screen.findByRole('alert')
-    expect(screen.getByRole('checkbox', { name: 'ONVIF motion events' })).toBeDisabled()
+    expect(screen.getByRole('checkbox', { name: 'Motion history' })).toBeDisabled()
     fetchMock.mockResolvedValueOnce(response({ ...featureSettings, revision: 1, values: { ...featureSettings.values, onvif_events_enabled: true } }))
     await user.click(screen.getByRole('button', { name: 'Reload settings' }))
-    await waitFor(() => expect(screen.getByRole('checkbox', { name: 'ONVIF motion events' })).toBeEnabled())
-    expect(screen.getByRole('checkbox', { name: 'ONVIF motion events' })).toBeChecked()
-    await user.click(screen.getByRole('checkbox', { name: 'ONVIF motion events' }))
+    await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Motion history' })).toBeEnabled())
+    expect(screen.getByRole('checkbox', { name: 'Motion history' })).toBeChecked()
+    await user.click(screen.getByRole('checkbox', { name: 'Motion history' }))
     expect(screen.getByRole('button', { name: 'Save settings' })).toBeEnabled()
   })
 

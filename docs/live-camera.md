@@ -4,7 +4,7 @@ This slice implements an opt-in live camera path. Demo remains the default. Serv
 
 ## Configure credentials in Settings
 
-Use **Settings → Camera & router connections** for the NAT router password, existing local Camera Account username/password, RTSP/ONVIF endpoints, demo/live mode, audio conversion and optional event origin. Router changes apply immediately; camera changes are saved pending coordinated API/media recreation. Passwords are never returned to the browser. This stores credentials used by the console; it does not change the account on the camera. See [Settings and environment configuration](settings.md).
+Use **Settings** for the NAT router password, existing local Camera Account username/password, RTSP/ONVIF endpoints, demo/live mode, audio conversion and optional event origin. Router changes apply immediately; camera changes are saved pending coordinated API/media recreation. Passwords are never returned to the browser. This stores credentials used by the console; it does not change the account on the camera. See [Settings and environment configuration](settings.md).
 
 ## Discover and connect (no manual endpoint entry)
 

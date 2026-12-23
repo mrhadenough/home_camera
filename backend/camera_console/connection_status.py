@@ -97,6 +97,7 @@ class ConnectionDiagnostics:
     control_timeout = 1.75
     discovery_timeout = 3.0
     discovery_cache_seconds = 60.0
+    absent_cache_seconds = 12.0
 
     def __init__(self, connections, media):
         self.connections = connections
@@ -253,7 +254,7 @@ class ConnectionDiagnostics:
                     if message.get("type") == "error":
                         if AUTH_FAILURE.search(value):
                             return "auth"
-                        if re.search(r"(?:stream|source).*(?:not found|does not exist)", value, re.I):
+                        if re.search(r"\b(?:stream|source)\b[^:]*(?:not found|does not exist)", value, re.I):
                             return "gateway"
                         if re.search(r"\b(?:404|not found|refused|unreachable|no route|timeout|timed out)\b", value, re.I):
                             return "unavailable"
@@ -287,7 +288,7 @@ class ConnectionDiagnostics:
                 # never a dead DHCP address from the saved policy URL.
                 origin = named_url(saved.router_url, self.connections.network.hostname) if self.connections.network.hostname else saved.router_url
                 camera = camera_from_mappings(page, origin, saved.camera_ipv4)
-                outcome = ("ok", {"camera_ipv4": camera.camera_ipv4, "rtsp_url": camera.rtsp_url,
+                outcome = ("absent" if camera.connected is False else "ok", {"camera_ipv4": camera.camera_ipv4, "rtsp_url": camera.rtsp_url,
                                   "onvif_url": camera.onvif_url, "onvif_events_origin": camera.events_origin})
         except FirewallError as exc:
             # Only these exact, locally defined Router errors establish auth
@@ -318,15 +319,21 @@ class ConnectionDiagnostics:
         if network["enabled"] and network["state"] != "ready":
             return "transport", None
         revision = key[0]
-        if self._discovery_cache is not None:
-            cached_revision, completed, outcome = self._discovery_cache
-            if cached_revision == revision and time.monotonic() < completed + self.discovery_cache_seconds:
-                return outcome
+        def fresh(reply):
+            # Notice a camera coming back promptly; do not log in to the router
+            # that often while nothing is expected to change.
+            if reply is None or reply[0] != revision:
+                return False
+            lifetime = self.absent_cache_seconds if reply[2][0] == "absent" else self.discovery_cache_seconds
+            return time.monotonic() < reply[1] + lifetime
+
+        if fresh(self._discovery_cache):
+            return self._discovery_cache[2]
         # Consume late completions before starting another request. A timed-out
         # system DNS lookup keeps its one worker, even across settings revisions.
         worker = self._workers.get("discovery")
         reply = worker.result() if worker is not None and worker.done() and not worker.cancelled() else None
-        if reply is None or reply[0] != revision or time.monotonic() >= reply[1] + self.discovery_cache_seconds:
+        if not fresh(reply):
             reply = await self.bounded_thread("discovery", self.mapping_probe, self.discovery_timeout,
                                               None, revision, saved)
         if reply is None or reply[0] != revision:
@@ -342,6 +349,20 @@ class ConnectionDiagnostics:
         live = result["checks"][3]["status"] == "ok"
         if state == "transport":
             return result
+        if state == "absent":
+            # Any answer from the camera is newer evidence than the client list.
+            if live or result["checks"][2]["status"] in {"ok", "error"}:
+                state = "ok"
+            else:
+                discovery.update(status="error", title="Camera offline", fields=[], detail=(
+                    "The router is working, but the camera is not connected to its Wi-Fi. "
+                    "Check that the camera has power and wait a minute. If it stays offline, use the Tapo app "
+                    "to connect it to the router's Wi-Fi network again."))
+                result["checks"][3].update(status="waiting", fields=[],
+                                           detail="Video starts automatically when the camera is back online.")
+                result["checks"][4].update(fields=[], detail="Available when the camera is back online.")
+                result["discovered"] = endpoints
+                return result
         messages = {
             "optional": "No router is configured. Direct RTSP video does not require router discovery.",
             "ok": "Camera endpoints were detected from the configured router's mappings. Video and camera login are checked separately.",
@@ -368,7 +389,7 @@ class ConnectionDiagnostics:
     async def inspect_camera(self, snapshot):
         _, active, pending, changed, network, _ = snapshot
         configuration = check("configuration", "waiting" if pending else "ok", "Camera setup",
-                              "Saved changes need to be applied on the server. An administrator must run make camera-apply; then reconnect."
+                              "Applying the saved camera settings. If this does not finish in a minute, run make camera-apply on the server."
                               if pending else "Camera settings are active. Unsaved edits are not tested.", *changed)
         state = network["state"]
         discovery = check("discovery", "optional" if not network["enabled"] else
@@ -411,7 +432,7 @@ class ConnectionDiagnostics:
         ready, control_state = await asyncio.gather(self.gateway_ready(), self.control(active))
         video_state = await self.video() if ready else "gateway"
         if not ready or video_state == "gateway":
-            configuration.update(status="waiting", detail="The video service is not ready. An administrator should check the media service; if settings changed, run make camera-apply on the server.")
+            configuration.update(status="waiting", detail="The video service is starting. If this does not finish in a minute, run make camera-apply on the server.")
             video.update(status="waiting", detail="Waiting for the video service. Do not change the camera password yet.")
         elif video_state == "live":
             video.update(status="ok", detail="The server received video. Browser playback is checked separately.")
@@ -419,13 +440,13 @@ class ConnectionDiagnostics:
             video.update(status="error", detail="The camera stream requires login or rejected the account. Check the local Camera Account username and password, not your Tapo cloud login.")
             video["fields"] = ["camera_username", "camera_password"]
         elif video_state == "unavailable":
-            video.update(status="error", detail="The camera video address did not respond. Check camera power and the RTSP URL or router port mapping. The password has not been verified.")
+            video.update(status="error", detail="The camera is not answering. If it was just turned on, wait a minute. Otherwise check its power and the router's port forward to camera port 554. The password has not been verified.")
         elif video_state == "unsupported":
-            video.update(status="error", detail="The video format is not supported. Use an H.264 camera stream in the RTSP URL.")
+            video.update(status="error", detail="The video format is not supported. Set the camera to H.264 in the Tapo app.")
         elif video_state == "waiting":
-            video.update(status="waiting", detail="Still waiting for video. Retrying automatically; if this continues, check camera power and the RTSP URL.")
+            video.update(status="waiting", detail="Still waiting for video. Retrying automatically; if this continues, check that the camera has power.")
         else:
-            video.update(status="unknown", detail="No playable video could be verified. Check the RTSP URL and camera video format; the password has not been verified.")
+            video.update(status="unknown", detail="No playable video was received yet. The password has not been verified.")
         if control_state == "optional":
             control.update(status="optional", detail="Movement is not configured. This is optional and does not block video.")
         elif control_state == "ok":
@@ -434,7 +455,7 @@ class ConnectionDiagnostics:
             control.update(status="error", detail="The camera rejected the movement login. Check the local Camera Account and camera clock. Video is checked separately.")
             control["fields"] = ["onvif_url", "camera_username", "camera_password"]
         else:
-            control.update(status="unknown", detail="Movement connection could not be verified. Check the ONVIF URL and camera clock. This does not block video.")
+            control.update(status="unknown", detail="Pan & tilt could not be checked. This does not affect video.")
         if video_state == "auth" or control_state == "auth":
             credentials.update(status="error", detail="Login required or rejected. Check local Camera Account username/password, not your Tapo cloud login.")
         elif video_state == "live" or control_state == "ok":

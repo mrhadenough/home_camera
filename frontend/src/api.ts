@@ -55,7 +55,10 @@ export type ConnectionCheck = {
 export type DiscoveredConnections = Pick<ConnectionValues, 'camera_ipv4' | 'rtsp_url' | 'onvif_url' | 'onvif_events_origin'>
 export type ConnectionStatus = { checks: ConnectionCheck[]; discovered?: DiscoveredConnections }
 // Flat PUT body: null preserves a secret; an explicit empty string clears it.
-export type ConnectionUpdate = ConnectionValues & { router_password: string | null; camera_password: string | null }
+export type ConnectRequest = {
+  router_url: string; router_password: string | null; camera_username: string; camera_password: string | null
+  camera_ipv4: string; transcode_audio: boolean
+}
 export type Health = { status: 'ok'; mode: 'demo' | 'live' }
 export type PtzAction = 'left' | 'right' | 'up' | 'down' | 'stop'
 export type PtzRequest = { action: PtzAction; duration_ms?: number }
@@ -161,11 +164,20 @@ const connectionStatusCheck: Check<ConnectionStatus> = (v): v is ConnectionStatu
     ['ok', 'error', 'waiting', 'unknown', 'optional'].includes(c.status as string) && typeof c.title === 'string' &&
     typeof c.detail === 'string' && Array.isArray(c.fields) && c.fields.every(f => typeof f === 'string' &&
       [...connectionValueKeys, 'camera_password', 'router_password'].includes(f)))
-function checkConnectionUpdate(v: unknown): asserts v is ConnectionUpdate {
-  if (!object(v) || !exactKeys(v, [...connectionValueKeys, 'router_password', 'camera_password']) || !connectionFieldsCheck(v) ||
-    !nullableString(v.router_password) || !nullableString(v.camera_password) || (v.camera_mode === 'live' && v.camera_password === '')) {
-    throw new ApiError('Invalid connection settings. An empty camera password is only allowed in demo mode.')
-  }
+const connectCheck: Check<ConnectionSettings & { applying: boolean }> = (v): v is ConnectionSettings & { applying: boolean } => {
+  if (!object(v) || typeof v.applying !== 'boolean') return false
+  const { applying: _, ...settings } = v
+  return connectionSettingsCheck(settings)
+}
+const routersCheck: Check<{ routers: string[] }> = (v): v is { routers: string[] } => object(v) && Array.isArray(v.routers) &&
+  v.routers.every(r => typeof r === 'string' && /^http:\/\/\d{1,3}(\.\d{1,3}){3}$/.test(r))
+// These two endpoints return only fixed, secret-free help written for people.
+const helpfulPaths = ['settings/connect', 'settings/find-router']
+async function helpText(response: Response) {
+  try {
+    const { detail } = await response.json() as { detail?: unknown }
+    return typeof detail === 'string' && detail.length <= 200 && detail !== 'Invalid request' ? `${detail}.` : undefined
+  } catch { return undefined }
 }
 const cameraInternetCheck: Check<CameraInternetStatus> = (v): v is CameraInternetStatus =>
   object(v) && exactKeys(v, ['configured', 'access', 'mode', 'restore_at', 'message']) &&
@@ -190,7 +202,7 @@ async function request(path: string, init: RequestInit = {}): Promise<Response> 
       ...init,
       credentials: 'same-origin',
       cache: 'no-store',
-      signal: AbortSignal.any([AbortSignal.timeout(12000), ...(init.signal ? [init.signal] : [])]),
+      signal: AbortSignal.any([AbortSignal.timeout(helpfulPaths.includes(path) ? 45000 : 12000), ...(init.signal ? [init.signal] : [])]),
       headers: { Accept: 'application/json', ...init.headers },
     })
   } catch (error) {
@@ -202,6 +214,8 @@ async function request(path: string, init: RequestInit = {}): Promise<Response> 
     if (response.status === 403) throw new ApiError('Request denied. Refresh your session and try again.', 403)
     if (response.status === 429) throw new ApiError('Too many requests. Please wait before trying again.', 429)
     if (response.status === 404 && path === 'settings/connection-status') throw new ApiError('Camera connection checks are missing from this deployment. Update the web proxy and API together.', 404)
+    const help = helpfulPaths.includes(path) && [409, 422, 502].includes(response.status) ? await helpText(response) : undefined
+    if (help) throw new ApiError(help, response.status)
     throw new ApiError(`Server request failed (${response.status}). Please try again.`, response.status)
   }
   return response
@@ -222,14 +236,12 @@ export const api = {
   logout: async (csrfToken: string) => { await request('logout', { method: 'POST', headers: { 'X-CSRF-Token': csrfToken } }) },
   connectionStatus: (signal?: AbortSignal) => json('settings/connection-status', connectionStatusCheck, { signal }),
   connections: (signal?: AbortSignal) => json('settings/connections', connectionSettingsCheck, { signal }),
-  setConnections: (values: ConnectionUpdate, csrfToken: string, revision: number, signal?: AbortSignal) => {
-    checkConnectionUpdate(values)
-    if (typeof csrfToken !== 'string' || !csrfToken.trim()) throw new ApiError('A session CSRF token is required.')
-    if (!bytes(revision)) throw new ApiError('A valid connection settings revision is required.')
-    return json('settings/connections', connectionSettingsCheck, {
-      method: 'PUT', signal, headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'If-Match': String(revision) }, body: JSON.stringify(values),
-    })
-  },
+  connect: (values: ConnectRequest, csrfToken: string, revision: number, signal?: AbortSignal) =>
+    json('settings/connect', connectCheck, { method: 'POST', signal, body: JSON.stringify(values),
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'If-Match': String(revision) } }),
+  findRouter: (near: string, csrfToken: string, signal?: AbortSignal) =>
+    json('settings/find-router', routersCheck, { method: 'POST', signal, body: JSON.stringify({ near }),
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken } }),
   settings: (signal?: AbortSignal) => json('settings', featureSettingsCheck, { signal }),
   setSettings: (values: FeatureValues, csrfToken: string, revision: number, signal?: AbortSignal) => {
     if (!featureValuesCheck(values)) throw new ApiError('Invalid feature settings.')

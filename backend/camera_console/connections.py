@@ -248,20 +248,30 @@ class ConnectionStore:
             # must never leave a false marker over still-pending credentials.
             write_private(self.camera_state_path, '{"version":1,"pending":false}\n')
 
-    def gateway_ready(self):
-        # A generation-bound name prevents API-only recreation from silently
-        # showing/recording the previous camera. This bounded fixed-endpoint
-        # probe reports pending until media has loaded the matching config.
+    def gateway_request(self, path, method="GET"):
         class NoRedirect(urllib.request.HTTPRedirectHandler):
             def redirect_request(self, *args, **kwargs):
                 raise ValueError("Gateway redirect refused")
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
-        request = urllib.request.Request(self.gateway_url + "/api/streams?src=" + self.media_source)
+        request = urllib.request.Request(self.gateway_url + path, method=method)
         try:
             with opener.open(request, timeout=1) as response:
-                return response.status == 200
+                return response.status
+        except urllib.error.HTTPError as error:
+            return error.code
         except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
-            return False
+            return None
+
+    def gateway_ready(self):
+        # A generation-bound name prevents API-only recreation from silently
+        # showing/recording the previous camera. This bounded fixed-endpoint
+        # probe reports pending until media has loaded the matching config.
+        return self.gateway_request("/api/streams?src=" + self.media_source) == 200
+
+    def reload_gateway(self):
+        """Make a running gateway that lacks this camera re-read its private config."""
+        if self.gateway_request("/api/streams?src=" + self.media_source) == 404:
+            self.gateway_request("/api/restart", "POST")
 
 
     def prepare_gateway(self):

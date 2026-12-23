@@ -19,6 +19,8 @@ services:
       APP_ORIGIN: ${APP_ORIGIN:-http://localhost:8080}
       APP_ALLOW_INSECURE_HTTP: ${APP_ALLOW_INSECURE_HTTP:-0}
       APP_DISABLE_AUTH: ${APP_DISABLE_AUTH:-0}
+      # Settings restarts this container to apply a camera; see restart policy below.
+      APP_SELF_RESTART: 1
       APP_USERNAME: ${APP_USERNAME:-admin}
       ESP32_ROUTER_URL: ${ESP32_ROUTER_URL:-}
       CAMERA_IPV4: ${CAMERA_IPV4:-}
