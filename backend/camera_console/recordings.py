@@ -26,6 +26,9 @@ from starlette.responses import FileResponse
 
 ID = re.compile(r"[0-9a-f]{32}\Z")
 ACTIVE = ("starting", "recording", "finalizing")
+# Motion reports this close together are one motion. Keep equal to the Motion log
+# (GAP_SECONDS in frontend/src/EventHistory.tsx).
+MOTION_GAP_SECONDS = 10
 ERROR = "Recording could not be completed. Check the gateway and storage."
 INTERRUPTED = "Recording was interrupted; it is not available as a complete clip."
 
@@ -189,6 +192,10 @@ class Recordings:
         self.unavailable = False
         self.closing = False
         self.active_id = None
+        self.motion_clip = False  # The active clip ends when motion does.
+        self.last_motion = float("-inf")
+        self.motion_stopped = False  # Stop was pressed during a motion.
+        self.motion_retry_at = float("-inf")
         self.stop_event = threading.Event()
         self.shutdown_event = threading.Event()
         self.thread = None
@@ -408,11 +415,16 @@ class Recordings:
                     "source": "server"}
 
     def motion(self):
-        """Best-effort edge trigger; never queue, extend or replace any clip."""
+        """Called for every motion report: starts a clip or extends the motion clip."""
         with self.lock:
             if not self.enabled or not self.settings.motion_recording_enabled or not self.settings.onvif_events_enabled or self.settings.camera_mode != "live":
                 return "disabled"
-            if self.active_id:
+            now = time.monotonic()
+            quiet = now - self.last_motion > MOTION_GAP_SECONDS
+            self.last_motion = now
+            if quiet:
+                self.motion_stopped = False
+            if self.active_id or self.motion_stopped or now < self.motion_retry_at:
                 return "busy"
             try:
                 self.change("start", _reason="motion")
@@ -428,6 +440,7 @@ class Recordings:
         with self.lock:
             if action == "stop":
                 if self.active_id:
+                    self.motion_stopped = self.motion_stopped or self.motion_clip
                     self.stop_event.set()
                     self._update(self.active_id, state="finalizing")
                 return self.status()
@@ -435,6 +448,7 @@ class Recordings:
                 state = self.status()
                 if state["state"] == "finalizing":
                     raise RecordingError(409, "Recording is still finalizing.")
+                self.motion_clip = False  # Start was pressed: keep recording until Stop.
                 return state
             if not self.enabled or self.closing or not self.initialized or self.unavailable or self.settings.camera_mode != "live" or not self.worker.available() or not self.network_ready():
                 raise RecordingError()
@@ -446,6 +460,7 @@ class Recordings:
             with self.db() as db:
                 db.execute("INSERT INTO recordings(id,state,reason,started_at) VALUES (?, 'starting', ?, ?)", (id, _reason, time.time()))
             self.active_id = id
+            self.motion_clip = _reason == "motion"
             self.stop_event = threading.Event()
             self.thread = threading.Thread(target=self._run, args=(id,), name=f"{_reason}-recording", daemon=True)
             self.thread.start()
@@ -459,6 +474,8 @@ class Recordings:
             if (self.unavailable or self._usage() >= self.settings.recording_storage_max_bytes or
                     self._free() <= self.settings.recording_min_free_bytes):
                 raise WorkerError
+            if self.motion_clip and time.monotonic() - self.last_motion > MOTION_GAP_SECONDS:
+                self.stop_event.set()
 
     def _run(self, id):
         fd = None
@@ -468,6 +485,8 @@ class Recordings:
 
             def started():
                 with self.lock:
+                    if self.motion_clip:
+                        self.last_motion = time.monotonic()  # Slow starts still save footage.
                     if not self.stop_event.is_set():
                         self._update(id, state="recording")
 
@@ -495,6 +514,9 @@ class Recordings:
                 self.active_id = None
         except Exception:
             with self.lock:
+                if self.motion_clip:
+                    # Reports arrive every second; do not add a failed clip for each.
+                    self.motion_retry_at = time.monotonic() + MOTION_GAP_SECONDS
                 try:
                     self._update(id, state="failed", ended_at=time.time(), error=ERROR,
                                  size_bytes=self._size(id, ".part") + self._size(id, ".mp4"))

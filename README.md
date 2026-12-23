@@ -11,7 +11,7 @@ Tested with a C200C, hardware 5.0, firmware 1.5.7.
 - [x] Live video and audio that reconnect by themselves
 - [x] Pan and tilt, snapshot, digital zoom
 - [x] Manual recording
-- [x] Motion recording, with a one-tap switch in History
+- [x] Motion recording, with a one-tap switch in History; a clip continues while motion does
 - [x] Recording history: play, download, delete, automatic cleanup by age and size
 - [x] Camera setup from the router address and two logins, with automatic discovery
 - [x] Camera internet access switch (ESP32 firewall)
@@ -23,7 +23,7 @@ Tested with a C200C, hardware 5.0, firmware 1.5.7.
 - [ ] **Motion notifications.** Next step. Choose the channel first: phone push, Telegram or email.
 - [ ] **Auto tracking switch.** Needs a router forward to camera port 443 and probably the TP-Link account password. Turn console login on first. Until then, use the Tapo app. [Findings](docs/camera-capabilities.md#motion-detection-versus-tracking)
 - [ ] **Turn on console login** where `APP_DISABLE_AUTH=1` is set. Without it, anyone who can reach the console controls the camera and firewall.
-- [ ] **Record from before the motion starts,** and extend a clip while motion continues.
+- [ ] **Record from before the motion starts.**
 - [ ] **Camera microSD history.** Browse, play and download clips stored on the camera's card. Probably needs the TP-Link account password and extra router forwards, like auto tracking.
 
 Not planned for now: two-way talk.

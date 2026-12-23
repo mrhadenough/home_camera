@@ -483,6 +483,78 @@ def test_motion_dropped_during_finalization(recorder):
     assert worker.starts == 1
 
 
+@pytest.fixture
+def motion_recorder(recorder, monkeypatch):
+    service, worker = recorder
+    monkeypatch.setattr("camera_console.recordings.MOTION_GAP_SECONDS", 0.4)
+    service.settings = replace(service.settings, motion_recording_enabled=True, onvif_events_enabled=True)
+    return service, worker
+
+
+def test_repeated_motion_extends_one_clip_until_it_is_quiet(motion_recorder):
+    service, worker = motion_recorder
+    assert service.motion() == 'started'
+    for _ in range(8):  # Twice the quiet gap in total.
+        time.sleep(0.1)
+        assert service.motion() == 'busy'
+    assert service.status()['active']['reason'] == 'motion'
+    assert finished(service)['state'] == 'ready'
+    assert worker.starts == 1
+    assert service.motion() == 'started'  # Later motion is a new clip.
+    finished(service)
+    assert worker.starts == 2
+
+
+def test_motion_beyond_the_maximum_length_continues_in_a_new_clip(motion_recorder):
+    service, worker = motion_recorder
+    service.motion()
+    assert worker.entered.wait(1)
+    service.stop_event.set()  # As the worker's own length limit ends the clip.
+    finished(service)
+    assert service.motion() == 'started'
+
+
+def test_stopping_a_motion_clip_ignores_the_rest_of_that_motion(motion_recorder):
+    service, worker = motion_recorder
+    service.motion()
+    assert worker.entered.wait(1)
+    service.change('stop')
+    finished(service)
+    for _ in range(6):
+        assert service.motion() == 'busy'
+        time.sleep(0.1)
+    assert worker.starts == 1
+    time.sleep(0.45)
+    assert service.motion() == 'started'
+
+
+def test_failed_motion_clip_is_not_retried_on_every_report(motion_recorder):
+    service, worker = motion_recorder
+    worker.fail = True
+    service.motion()
+    assert finished(service)['state'] == 'failed'
+    assert service.motion() == 'busy'
+    time.sleep(0.45)
+    assert service.motion() == 'started'
+    finished(service)
+
+
+def test_manual_recordings_do_not_stop_when_motion_ends(motion_recorder):
+    service, worker = motion_recorder
+    service.change('start')
+    time.sleep(0.6)
+    assert service.status()['active']
+    service.change('stop')
+    finished(service)
+    # Start pressed during a motion clip keeps it running until Stop.
+    service.motion()
+    service.change('start')
+    time.sleep(0.6)
+    assert service.status()['active']
+    service.change('stop')
+    finished(service)
+
+
 def test_motion_flag_is_default_off_and_strict(settings):
     assert settings.motion_recording_enabled is False
     with pytest.raises(ValueError, match='motion recording flag'):

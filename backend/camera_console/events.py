@@ -188,8 +188,8 @@ class Events:
         self.on_motion = on_motion
         self.motion_enabled = bool(getattr(settings, "motion_recording_enabled", False))
         self.last_motion_result = None
-        self.motion_topics = set()
         self.idle_topics = set()  # Reported inactive during this subscription.
+        self.synchronized = False  # The first reply may only repeat an old state.
         self.renewable = True  # Until this camera refuses a Renew.
         self.rollover = False  # Planned replacement of an expiring subscription.
         # Camera clocks can reset on reboot; deduplicate within a subscription,
@@ -241,7 +241,6 @@ class Events:
                     self.stop()
                 self.wake.clear()
                 if not self.enabled:
-                    self.motion_topics.clear()
                     self.idle_topics.clear()
                     self.last_motion_result = None
                 self.enabled = True
@@ -316,24 +315,28 @@ class Events:
                 if cursor.rowcount:
                     inserted.append(event)
             db.execute("DELETE FROM events WHERE id NOT IN (SELECT id FROM events ORDER BY received_at DESC,id DESC LIMIT 1000)")
-        # Only newly received changes can arm capture; history and subscription
-        # synchronization (Initialized) never do. Consume edges even while busy.
+        # Only newly received motion can trigger capture; history and the state a
+        # new subscription starts with never do. Repeated reports are passed on:
+        # they tell the recorder that the motion continues.
         for event in inserted:
             if event["kind"] != "motion":
                 continue
             topic = event["topic"]
             if event["state"] == "inactive":
-                self.motion_topics.discard(topic)
                 self.idle_topics.add(topic)
             elif event["state"] == "active":
-                rising = topic not in self.motion_topics
-                self.motion_topics.add(topic)
-                # Inactive then active within one subscription is real motion even if
-                # the camera labels every message Initialized.
-                changed = event.get("trigger") or topic in self.idle_topics
-                self.idle_topics.discard(topic)
-                if rising and changed and self.enabled and self.motion_enabled and self.on_motion:
-                    self.last_motion_result = self.on_motion()
+                # The C200C labels every message Initialized and reports nothing while
+                # idle. So only an active state in the first reply can be an old one.
+                fresh = event.get("trigger") or self.synchronized or topic in self.idle_topics
+                if not (self.enabled and self.motion_enabled and self.on_motion):
+                    continue
+                if not fresh:
+                    logger.warning("Motion was already active when the event subscription started; waiting for the next report.")
+                    continue
+                result = self.on_motion()
+                if result == "unavailable" and self.last_motion_result != result:
+                    logger.warning("Motion was detected but a recording could not start.")
+                self.last_motion_result = result
 
     def motion_listening(self):
         with self.lock:
@@ -389,12 +392,12 @@ class Events:
             renew_at = started + duration / 2
             # Replace the lease before it ends: one pull may take four seconds.
             ends_at = started + max(duration - 5, duration / 2)
-            # No inactive edge can be assumed across a broken subscription.
-            # Initialized messages establish state without triggering a clip.
+            # After an outage the first reply only establishes state. A planned
+            # replacement has no gap, so motion in its first reply is current.
             self.subscription_id = uuid.uuid4().hex
-            self.motion_topics.clear()
             if not self.rollover:
                 self.idle_topics.clear()
+            self.synchronized = self.rollover
             self.rollover = False
             self.state = "subscribed"
             while not self.wake.is_set():
@@ -427,6 +430,7 @@ class Events:
                 result = subscription_client.request(subscription, TEV, "PullMessages", pull, parameters)
                 self.phase = "store"
                 self._save(normalize(result, self.secrets))
+                self.synchronized = True
                 self.pull_succeeded = True
                 if result.find(f"{{{TEV}}}TerminationTime") is not None:
                     # Pulling may itself extend the lease; believe a stated end.

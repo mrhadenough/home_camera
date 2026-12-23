@@ -43,7 +43,7 @@ export default function MotionRecording({ session, events, onExpired, onSaved }:
   const status = !settings ? error ? '' : 'Loading…'
     : !available ? 'Available after the camera is connected.'
       : !on ? 'Off. Turn on to save a clip when the camera sees motion.'
-        : events?.motion_recording?.listening ? `On. Each clip is up to ${settings.values.recording_max_seconds} seconds.`
+        : events?.motion_recording?.listening ? `On. Records until motion stops, up to ${settings.values.recording_max_seconds} seconds per clip.`
           : events?.subscription === 'unavailable' ? 'On, but the camera is not sending motion right now. Retrying automatically.' : 'On. Connecting to the camera…'
   return <section className="card motion-recording" aria-label="Motion recording">
     <label><span><strong>Record on motion</strong><span className="fine" role="status">{status}</span></span>

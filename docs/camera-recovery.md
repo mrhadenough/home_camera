@@ -59,7 +59,7 @@
    for motion**, then trigger a fresh inactive→active transition and wait the clip
    duration plus finalization. A `started` trigger is not a ready file; check a
    ready **motion** clip and play it. Confirm one manual clip separately if needed.
-   `Initialized` snapshots never arm a clip, and a busy recorder does not queue one.
+   An `Initialized` state in the first reply after connecting never starts a clip.
    Camera-side detector/sensitivity/zones remain Tapo settings; the console's
    subscription switch does not enable the detector itself. History refresh is
    manual/on-entry, not continuous.

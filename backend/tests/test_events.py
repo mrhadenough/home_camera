@@ -442,15 +442,14 @@ def test_motion_edges_not_history_duplicates_or_initialization(settings, account
         events._save(batch)
         return batch
     save(operation='Initialized')
-    save()
     assert calls == []
     save('false')
+    assert calls == []
     batch = save()
     assert calls == ['trigger']
     events._save(batch)
-    save()
     assert calls == ['trigger']
-    save('false')
+    # A repeated report is passed on, so the recorder knows motion continues.
     save()
     assert calls == ['trigger', 'trigger']
     assert events.status()['motion_recording']['last_result'] == 'busy'
@@ -534,10 +533,28 @@ def test_motion_records_when_the_camera_does_not_label_changes(settings, account
     save('false')
     assert calls == []
     save('true'); save('true')
-    assert calls == ['trigger']
+    assert calls == ['trigger'] * 2
     save('false'); save('true')
-    assert calls == ['trigger', 'trigger']
+    assert calls == ['trigger'] * 3
     events.stop()
+
+
+def test_first_motion_after_connecting_records_without_an_earlier_inactive_report(settings, account, monkeypatch):
+    """Seen on the C200C: an idle camera reports nothing, then labels motion Initialized."""
+    settings.motion_recording_enabled = True
+    client = RefusesRenew(stop_after=70)
+    client.payloads = {20: notice(operation="Initialized")}
+    _, calls, _ = run_refusing(settings, account, monkeypatch, client)
+    assert calls == [20]
+
+
+def test_motion_already_active_when_connecting_waits_for_the_next_report(settings, account, monkeypatch):
+    settings.motion_recording_enabled = True
+    client = RefusesRenew(stop_after=5)
+    again = notice(operation="Initialized").replace("00:00:00Z", "00:00:01Z")
+    client.payloads = {1: notice(operation="Initialized"), 2: again}
+    _, calls, _ = run_refusing(settings, account, monkeypatch, client)
+    assert calls == [2]
 
 
 def test_motion_default_off(settings, account, monkeypatch):

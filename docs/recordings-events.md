@@ -60,12 +60,18 @@ The operator-authorized mapping and server-only ACLs are installed on this deplo
 2. Optionally enable **Settings → Motion history** alone first, and confirm a walk through the frame produces a **motion / active** event in History. If the camera only reports unknown topics, don't assume they are people or arm automatic clips.
 3. Turn on **History → Record on motion** (or the same option in Settings). Trigger fresh motion, then look for a ready **motion** clip in History. Clips include available audio. To disarm, turn **Record on motion** off; event history can stay enabled. No restart is required.
 
-Only a fresh active edge triggers capture. A message marked `Changed`, or with no
-`PropertyOperation` (it is optional in ONVIF), counts as a change. `Initialized`
-counts only after the same topic was reported inactive in the same subscription, so
-initial synchronization never starts a clip. A fresh subscription clears old edge state so a missed inactive
-notification during disconnection cannot suppress every later active edge. The
-motion flag is armed before the worker starts, avoiding loss of its first change.
+A clip starts with the first motion report and ends after 10 seconds without another
+one. Reports closer together than that are one motion, as in **Motion log**. The maximum
+clip length still applies: if motion outlasts it, the next report starts a new clip, with
+a short gap between the two. **Stop** ends the clip and ignores the rest of that motion.
+**Start** during a motion clip keeps it recording until **Stop** or the maximum length.
+After a failed clip, the server waits 10 seconds before trying again.
+
+The C200C labels every report `Initialized` and sends nothing while idle. So any active
+report counts as motion, except in the first reply after connecting or an outage, which
+may repeat an old state. There, only a `Changed` or unlabelled report counts, or one
+that follows an inactive report. The motion flag is armed before the worker starts,
+avoiding loss of its first change.
 Recorder/tool/storage failures cannot terminate the event subscriber; failed
 recording history reads return an error rather than a misleading empty library.
 

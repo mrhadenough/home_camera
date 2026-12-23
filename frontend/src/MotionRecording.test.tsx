@@ -26,7 +26,7 @@ it('turns on everything motion clips need with one tap, and off without touching
   expect(fetchMock.mock.calls[1][1]).toMatchObject({ method: 'PUT', headers: { 'If-Match': '0', 'X-CSRF-Token': session.csrf_token } })
   expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual(armed.values)
   expect(sw()).toBeChecked()
-  expect(screen.getByRole('status')).toHaveTextContent('On. Each clip is up to 300 seconds.')
+  expect(screen.getByRole('status')).toHaveTextContent('On. Records until motion stops, up to 300 seconds per clip.')
   expect(saved).toHaveBeenCalledOnce()
   fetchMock.mockResolvedValueOnce(response({ ...armed, revision: 2, values: { ...armed.values, motion_recording_enabled: false } }))
   await user.click(sw())

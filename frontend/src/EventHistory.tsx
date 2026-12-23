@@ -5,6 +5,7 @@ export const subscriptionLabel = (state?: Events['subscription']) => ({
 })[state ?? 'unavailable']
 
 // The camera repeats "active" about once a second. People think of that as one motion.
+// Keep equal to MOTION_GAP_SECONDS in backend/camera_console/recordings.py.
 const GAP_SECONDS = 10
 export function motions(items: CameraEvent[]) {
   const result: { id: string; start: number; end: number }[] = []
