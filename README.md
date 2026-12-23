@@ -16,7 +16,7 @@ Tested with a C200C, hardware 5.0, firmware 1.5.7.
 - [x] Camera setup from the router address and two logins, with automatic discovery
 - [x] Camera internet access switch (ESP32 firewall)
 - [x] Follows the router when its address changes
-- [x] Sets the camera clock from the server (new; not yet confirmed on the camera)
+- [x] Keeps the camera clock correct, also without internet access
 
 ### To do
 
