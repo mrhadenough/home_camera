@@ -66,7 +66,8 @@ svg { flex-shrink: 0; }
 .ptz-note { text-align: center; }
 .ptz-safety { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px; margin-top: 8px; border: 1px solid #99616b; border-radius: 8px; background: #2b1c21; }
 .ptz-safety p { margin: 0; font-size: 12px; }
-.error-message.auth-warning { padding: 8px 10px; margin-bottom: 8px; }
+.error-message.auth-warning { max-width: 640px; padding: 8px 10px; margin-bottom: 8px; }
+.page-live .auth-warning { max-width: 1000px; margin-inline: auto; }
 .auth-warning summary { padding: 0; font-size: 11px; line-height: 1.5; }
 .auth-warning details[open] > summary { margin-bottom: 6px; }
 .auth-warning p { margin: 0; font-size: 12px; }

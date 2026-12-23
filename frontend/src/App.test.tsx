@@ -101,7 +101,7 @@ describe('Camera console', () => {
     expect(screen.queryByLabelText('Password')).not.toBeInTheDocument()
     rejectFirewall = false
     await user.click(screen.getByRole('button', { name: 'Reconnect' }))
-    await screen.findByRole('heading', { name: 'Camera' })
+    await screen.findByRole('heading', { name: target === 'ptz' || target === 'logout' ? 'Camera' : 'Settings', level: 1 })
     expect(fetchMock.mock.calls.filter(([url]) => String(url) === '/api/session')).toHaveLength(2)
   })
 
@@ -156,7 +156,7 @@ describe('Camera console', () => {
     expect(fetchMock.mock.calls.every(([url, init]) => String(url) === '/api/session' ? init?.method === 'POST' : !init?.method || init.method === 'GET')).toBe(true)
   })
 
-  it('uses client-state navigation at the root and displays only server-confirmed empty history', async () => {
+  it('gives each page its own URL and displays only server-confirmed empty history', async () => {
     const user = userEvent.setup()
     await openConsole()
     await user.click(screen.getByRole('button', { name: 'History' }))
@@ -169,8 +169,61 @@ describe('Camera console', () => {
     expect(screen.getByRole('heading', { name: 'Settings' })).toBeInTheDocument()
     expect(screen.getByText('Running')).toBeInTheDocument()
     expect(screen.getByText('0.1.0')).toBeInTheDocument()
+    expect(window.location.pathname).toBe('/settings')
+    await user.click(screen.getByRole('button', { name: 'Live' }))
     expect(window.location.pathname).toBe('/')
-    expect(window.location.hash).toBe('')
+  })
+
+  it.each([['/history', 'History'], ['/settings', 'Settings'], ['/unknown', 'Camera']])('opens %s on the %s page after a refresh', async (path, name) => {
+    window.history.replaceState(null, '', path)
+    render(<App />)
+    expect(await screen.findByRole('heading', { name, level: 1 })).toBeInTheDocument()
+  })
+
+  it('opens the requested page after signing in', async () => {
+    window.history.replaceState(null, '', '/settings')
+    const user = userEvent.setup()
+    await openLogin()
+    overrides['/api/login'] = () => response(responses['/api/session'])
+    await fillLogin(user)
+    expect(await screen.findByRole('heading', { name: 'Settings', level: 1 })).toBeInTheDocument()
+  })
+
+  it('follows Back and Forward, refreshing History and moving focus', async () => {
+    const user = userEvent.setup()
+    await openConsole()
+    await user.click(screen.getByRole('button', { name: 'History' }))
+    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    const eventRequests = () => fetchMock.mock.calls.filter(([url]) => String(url) === '/api/events').length
+    const before = eventRequests()
+    act(() => window.history.back())
+    const heading = await screen.findByRole('heading', { name: 'History', level: 1 })
+    await waitFor(() => expect(heading).toHaveFocus())
+    await waitFor(() => expect(eventRequests()).toBeGreaterThan(before))
+    act(() => window.history.forward())
+    expect(await screen.findByRole('heading', { name: 'Settings', level: 1 })).toBeInTheDocument()
+  })
+
+  it('leaves focus alone when only the hash changes, as with the skip link', async () => {
+    const user = userEvent.setup()
+    await openConsole()
+    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    const heading = screen.getByRole('heading', { name: 'Settings', level: 1 })
+    await waitFor(() => expect(heading).toHaveFocus())
+    const button = screen.getByRole('button', { name: 'Settings' })
+    button.focus()
+    act(() => { window.dispatchEvent(new PopStateEvent('popstate')) })
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    expect(button).toHaveFocus()
+  })
+
+  it('does not add a history entry when the current page is selected again', async () => {
+    const user = userEvent.setup()
+    await openConsole()
+    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    const entries = window.history.length
+    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    expect(window.history.length).toBe(entries)
   })
 
   it('recovers from a session-check network error', async () => {

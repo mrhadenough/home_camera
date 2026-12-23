@@ -66,3 +66,16 @@ def test_connection_diagnostics_use_the_same_proxy_as_connection_settings(proxy_
 ])
 def test_proxy_still_denies_unimplemented_or_gateway_admin_routes(path, proxy_locations):
     assert not forwarded(path, proxy_locations)
+
+
+def test_every_console_page_url_serves_the_app_on_refresh():
+    root = Path(__file__).resolve().parents[2]
+    config = (root / "infra" / "nginx.conf").read_text()
+    source = (root / "frontend" / "src" / "App.tsx").read_text()
+    paths = re.search(r"const pagePaths\b[^{]*\{([^}]*)\}", source)
+    assert paths, "Page paths not found in App.tsx"
+    urls = re.findall(r"'(/[^']*)'", paths.group(1))
+    assert "/settings" in urls
+    for url in urls:
+        assert re.search(rf"^\s*location = {re.escape(url)} \{{ try_files /index\.html =404; \}}",
+                         config, re.MULTILINE), f"Production returns 404 when refreshing {url}"

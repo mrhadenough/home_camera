@@ -12,6 +12,11 @@ import FeatureSettings from './FeatureSettings'
 import CameraSetup, { headline } from './CameraSetup'
 
 type Page = 'Live' | 'History' | 'Settings'
+// infra/nginx.conf must serve the app at each of these paths.
+const pagePaths: Record<Page, string> = { Live: '/', History: '/history', Settings: '/settings' }
+function currentPage(): Page {
+  return (Object.keys(pagePaths) as Page[]).find(page => pagePaths[page] === window.location.pathname) ?? 'Live'
+}
 
 function Icon({ name, size = 22 }: { name: string; size?: number }) {
   const paths: Record<string, ReactNode> = {
@@ -84,7 +89,7 @@ function Card({ title, children, subtitle }: { title: string; children: ReactNod
 }
 
 function Console({ session, onSignOut, onExpired }: { session: Session; onSignOut: () => void; onExpired: (notice?: string) => void }) {
-  const [page, setPage] = useState<Page>('Live')
+  const [page, setPage] = useState<Page>(currentPage)
   const [settingsRevision, setSettingsRevision] = useState(0)
   const [logoutBusy, setLogoutBusy] = useState(false)
   const [logoutError, setLogoutError] = useState('')
@@ -141,10 +146,20 @@ function Console({ session, onSignOut, onExpired }: { session: Session; onSignOu
   }
   function saved() { camera.retry(); connectionStatus.retry(); events.retry(); system.retry(); health.retry(); setSettingsRevision(n => n + 1) }
   function navigate(next: Page) {
+    if (window.location.pathname !== pagePaths[next]) window.history.pushState(null, '', pagePaths[next])
+    showPage(next)
+  }
+  function showPage(next: Page) {
     setPage(next)
     if (next === 'History' && page !== 'History') { recordings.retry(); events.retry() }
     requestAnimationFrame(() => heading.current?.focus())
   }
+  useEffect(() => {
+    // The skip link's #main also fires popstate; only react to page changes.
+    const onPopState = () => { const next = currentPage(); if (next !== page) showPage(next) }
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  })
   const diagnostic = (value: string) => system.data ? value : system.loading ? 'Loading…' : 'Unavailable'
   return <div className={`app-shell page-${page.toLowerCase()}`}><a className="skip-link" href="#main">Skip to content</a>
     <header className="app-header"><Brand /><nav aria-label="Main navigation">{(['Live', 'History', 'Settings'] as Page[]).map(item => <button key={item} aria-label={item} aria-describedby={item === 'Settings' && needsAttention ? 'settings-attention' : undefined} title={item} aria-current={page === item ? 'page' : undefined} onClick={() => navigate(item)}><Icon name={item} size={18} /><span>{item}</span>{item === 'Settings' && needsAttention && <span id="settings-attention" className="settings-badge" role="img" aria-label="Settings need attention">!</span>}</button>)}</nav><button className="text-button" onClick={logout} disabled={logoutBusy}>{logoutBusy ? 'Ending session…' : session.auth_disabled ? 'End session' : 'Sign out'}</button></header>
