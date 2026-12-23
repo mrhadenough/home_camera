@@ -49,6 +49,11 @@ class OnvifUnavailable(RuntimeError):
     """The camera cannot safely satisfy this operation; messages contain no wire data."""
 
 
+class OnvifAuthRejected(OnvifUnavailable):
+    """An authenticated request received an explicit HTTP 401/403 rejection."""
+
+
+
 class OnvifBusy(OnvifUnavailable):
     """A move or probe is already in progress; the operation was not queued."""
 
@@ -353,6 +358,8 @@ class OnvifClient:
                 if status == 200:
                     with self._state_lock:
                         self._digest_challenge = challenge
+            if status in {401, 403}:
+                raise OnvifAuthRejected("ONVIF authentication rejected.")
             if status != 200:
                 failure = f"http_{status}"
                 raise ValueError
@@ -384,6 +391,27 @@ class OnvifClient:
                            action, failure, (time.monotonic() - started) * 1000)
             raise OnvifUnavailable("ONVIF request unavailable.") from None
 
+    def _sync_clock(self, timeout: float = 0.75) -> None:
+        # Isolated cameras can have a different clock. Read it; never set it.
+        try:
+            clock = self._soap(self._device_path, TDS, "GetSystemDateAndTime", timeout=timeout)
+            utc = clock.find(f"{{{TDS}}}SystemDateAndTime/{{{TT}}}UTCDateTime")
+            date, clock_time = utc.find(f"{{{TT}}}Date"), utc.find(f"{{{TT}}}Time")
+            stamp = datetime(*[int(_text(date, TT, key)) for key in ("Year", "Month", "Day")],
+                             *[int(_text(clock_time, TT, key)) for key in ("Hour", "Minute", "Second")],
+                             tzinfo=timezone.utc)
+            if not 2000 <= stamp.year <= 2100:
+                raise ValueError
+            self._clock_offset = stamp.timestamp() - time.time()
+        except (OnvifUnavailable, ValueError, TypeError, AttributeError):
+            self._clock_offset = 0.0
+
+    def check_connection(self) -> None:
+        """Read-only clock/account check without motor or safety-state changes."""
+        self._sync_clock(timeout=0.5)
+        self._soap(self._device_path, TDS, "GetDeviceInformation", timeout=1.0)
+
+
     def probe(self) -> ProbeResult:
         if not self._move_lock.acquire(blocking=False):
             raise OnvifBusy("ONVIF operation already in progress.")
@@ -392,20 +420,7 @@ class OnvifClient:
             with self._state_lock:
                 self._motion = None
                 self._epoch += 1
-            # Isolated cameras can have a different clock. Read it; never set it.
-            # This optional call has its own short bound and cannot block discovery forever.
-            try:
-                clock = self._soap(self._device_path, TDS, "GetSystemDateAndTime", timeout=0.75)
-                utc = clock.find(f"{{{TDS}}}SystemDateAndTime/{{{TT}}}UTCDateTime")
-                date, clock_time = utc.find(f"{{{TT}}}Date"), utc.find(f"{{{TT}}}Time")
-                stamp = datetime(*[int(_text(date, TT, key)) for key in ("Year", "Month", "Day")],
-                                 *[int(_text(clock_time, TT, key)) for key in ("Hour", "Minute", "Second")],
-                                 tzinfo=timezone.utc)
-                if not 2000 <= stamp.year <= 2100:
-                    raise ValueError
-                self._clock_offset = stamp.timestamp() - time.time()
-            except (OnvifUnavailable, ValueError, TypeError, AttributeError):
-                self._clock_offset = 0.0
+            self._sync_clock()
             info = self._soap(self._device_path, TDS, "GetDeviceInformation")
             def category(operation):
                 _child(operation, TDS, "Category", "All")

@@ -47,6 +47,13 @@ export type ConnectionSettings = {
   revision: number; restart_required: boolean
   router_transport?: { hostname: string; router_url: string }
 }
+export type ConnectionCheck = {
+  id: 'configuration' | 'discovery' | 'credentials' | 'video' | 'control'
+  status: 'ok' | 'error' | 'waiting' | 'unknown' | 'optional'
+  title: string; detail: string; fields: string[]
+}
+export type DiscoveredConnections = Pick<ConnectionValues, 'camera_ipv4' | 'rtsp_url' | 'onvif_url' | 'onvif_events_origin'>
+export type ConnectionStatus = { checks: ConnectionCheck[]; discovered?: DiscoveredConnections }
 // Flat PUT body: null preserves a secret; an explicit empty string clears it.
 export type ConnectionUpdate = ConnectionValues & { router_password: string | null; camera_password: string | null }
 export type Health = { status: 'ok'; mode: 'demo' | 'live' }
@@ -138,6 +145,22 @@ const connectionSettingsCheck: Check<ConnectionSettings> = (v): v is ConnectionS
   object(v.values) && exactKeys(v.values, connectionValueKeys) && connectionFieldsCheck(v.values) &&
   typeof v.router_password_set === 'boolean' && typeof v.camera_password_set === 'boolean' &&
   bytes(v.revision) && typeof v.restart_required === 'boolean'
+const discoveredConnectionsCheck = (v: unknown): v is DiscoveredConnections => object(v) &&
+  exactKeys(v, ['camera_ipv4', 'rtsp_url', 'onvif_url', 'onvif_events_origin']) &&
+  typeof v.camera_ipv4 === 'string' && /^\d{1,3}(\.\d{1,3}){3}$/.test(v.camera_ipv4) && v.camera_ipv4.split('.').every(n => Number(n) <= 255) &&
+  (['rtsp_url', 'onvif_url', 'onvif_events_origin'] as const).every(key => {
+    if (v[key] === '' && key !== 'rtsp_url') return true
+    if (typeof v[key] !== 'string') return false
+    try { const url = new URL(v[key]); return !!url.hostname && !url.username && !url.password && (key === 'rtsp_url' ? url.protocol === 'rtsp:' : ['http:', 'https:'].includes(url.protocol)) } catch { return false }
+  })
+const connectionStatusCheck: Check<ConnectionStatus> = (v): v is ConnectionStatus => object(v) &&
+  exactKeys(v, ['checks', ...(v.discovered === undefined ? [] : ['discovered'])]) &&
+  (v.discovered === undefined || discoveredConnectionsCheck(v.discovered)) && Array.isArray(v.checks) &&
+  v.checks.length === 5 && new Set(v.checks.map(c => object(c) ? c.id : null)).size === 5 &&
+  v.checks.every(c => object(c) && exactKeys(c, ['id', 'status', 'title', 'detail', 'fields']) && ['configuration', 'discovery', 'credentials', 'video', 'control'].includes(c.id as string) &&
+    ['ok', 'error', 'waiting', 'unknown', 'optional'].includes(c.status as string) && typeof c.title === 'string' &&
+    typeof c.detail === 'string' && Array.isArray(c.fields) && c.fields.every(f => typeof f === 'string' &&
+      [...connectionValueKeys, 'camera_password', 'router_password'].includes(f)))
 function checkConnectionUpdate(v: unknown): asserts v is ConnectionUpdate {
   if (!object(v) || !exactKeys(v, [...connectionValueKeys, 'router_password', 'camera_password']) || !connectionFieldsCheck(v) ||
     !nullableString(v.router_password) || !nullableString(v.camera_password) || (v.camera_mode === 'live' && v.camera_password === '')) {
@@ -178,6 +201,7 @@ async function request(path: string, init: RequestInit = {}): Promise<Response> 
     if (response.status === 401) throw new ApiError('Your session has ended. Please sign in again.', 401)
     if (response.status === 403) throw new ApiError('Request denied. Refresh your session and try again.', 403)
     if (response.status === 429) throw new ApiError('Too many requests. Please wait before trying again.', 429)
+    if (response.status === 404 && path === 'settings/connection-status') throw new ApiError('Camera connection checks are missing from this deployment. Update the web proxy and API together.', 404)
     throw new ApiError(`Server request failed (${response.status}). Please try again.`, response.status)
   }
   return response
@@ -196,6 +220,7 @@ export const api = {
   // Browsers attach Origin on same-origin POSTs; it must not be spoofed in JS.
   login: (username: string, password: string) => json('login', sessionCheck, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password }) }),
   logout: async (csrfToken: string) => { await request('logout', { method: 'POST', headers: { 'X-CSRF-Token': csrfToken } }) },
+  connectionStatus: (signal?: AbortSignal) => json('settings/connection-status', connectionStatusCheck, { signal }),
   connections: (signal?: AbortSignal) => json('settings/connections', connectionSettingsCheck, { signal }),
   setConnections: (values: ConnectionUpdate, csrfToken: string, revision: number, signal?: AbortSignal) => {
     checkConnectionUpdate(values)

@@ -9,12 +9,16 @@ from pathlib import Path
 import re
 import secrets
 import sys
-from urllib.parse import urlsplit
+from types import SimpleNamespace
+from urllib.parse import urlsplit, urlunsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
+sys.path.insert(0, str(ROOT / "scripts"))
 from camera_console.camera_config import CameraAccount, gateway_config, write_private  # noqa: E402
 from camera_console.discovery import DiscoveryError, discover_camera, port_reachable, probe_rtsp, scan_routers  # noqa: E402
+from camera_console.router_network import RouterNetwork  # noqa: E402
+from watch_router import compose_document, normalize_hostname, private_ipv4, read_json  # noqa: E402
 
 
 def set_values(text, values):
@@ -72,6 +76,42 @@ def may_reuse_account(previous, rtsp_url, onvif_url):
                                   and endpoint_origin(previous.onvif_url) == endpoint_origin(onvif_url))))
 
 
+def discovery_router_transport(router_url, configured_url):
+    """Use only an already authorized mapping, never authorize a new origin."""
+    origin = endpoint_origin(configured_url)
+    if origin is None or endpoint_origin(router_url) != origin:
+        return router_url, None
+    override = ROOT / ".local/router-discovery/compose.json"
+    try:
+        document = read_json(override)
+        if document is None and not os.path.lexists(override):
+            return router_url, None  # No applied override: keep static discovery unchanged.
+        environment = document["services"]["api"]["environment"]
+        hostname = normalize_hostname(environment["ROUTER_MDNS_HOSTNAME"])
+        address = private_ipv4(environment["ROUTER_MDNS_IPV4"])
+        if document != compose_document(hostname, address):
+            raise ValueError
+        network = RouterNetwork(SimpleNamespace(
+            router_hostname=hostname, router_resolved_ipv4=address, router_url=configured_url,
+            database=ROOT / ".local/data/console.sqlite3"))
+        if network.path.parent.is_symlink() or not network.ready():
+            raise ValueError
+    except (OSError, ValueError, TypeError, KeyError):
+        raise DiscoveryError(
+            "Monitored router transport is invalid or not current; no request sent. "
+            "Check the router watcher; saved router IP fallback is disabled.") from None
+    # Host tools may have neither mDNS nor Compose extra_hosts. Pin this read-only
+    # diagnostic to the validated active/observed IP, not a second DNS lookup.
+    parsed = urlsplit(router_url)
+    if parsed.scheme not in {"http", "https"} or parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
+        raise DiscoveryError("Invalid router origin")
+    authority = address + (f":{parsed.port}" if parsed.port is not None else "")
+    effective = urlunsplit((parsed.scheme, authority, parsed.path, parsed.query, parsed.fragment))
+    print(f"Saved router identity: {configured_url}")
+    print(f"Effective router: {effective} (monitored {hostname}; saved identity unchanged)")
+    return effective, network.ready
+
+
 def discovered_endpoints(args, configured, parser):
     saved = None
     saved_file = ROOT / ".local/data/console.connections.json"
@@ -108,14 +148,22 @@ def discovered_endpoints(args, configured, parser):
             router_password = password_file.read_text().rstrip("\r\n") or None
         else:
             router_password = None
-        found = discover_camera(router_url, camera_ip, router_password)
+        transport_url, network_ready = (discovery_router_transport(router_url, configured.get("ESP32_ROUTER_URL", ""))
+                                        if args.discover_only else (router_url, None))
+        found = discover_camera(transport_url, camera_ip, router_password,
+                                **({"network_ready": network_ready} if network_ready is not None else {}))
     except (DiscoveryError, OSError, ValueError) as exc:
         if isinstance(exc, DiscoveryError):
             parser.error(str(exc))
         parser.error("Cannot read the private router password file")
-    print(f"Camera found behind ESP32: {found.camera_ipv4}")
+    def probe(operation, url):
+        if network_ready is not None and not network_ready():
+            parser.error("Monitored router transport is no longer current; no probe sent and no configuration changed")
+        return operation(url)
+
+    print(f"Camera mapping found behind ESP32: {found.camera_ipv4}")
     print(f"RTSP: {found.rtsp_url}")
-    status = probe_rtsp(found.rtsp_url)
+    status = probe(probe_rtsp, found.rtsp_url)
     messages = {
         "authentication_required": "RTSP reachable: camera requests a local Camera Account (401). This is not verified playback.",
         "description_available": "RTSP description reachable (200). Video playback is not yet verified.",
@@ -125,13 +173,13 @@ def discovered_endpoints(args, configured, parser):
     print(messages[status])
     if found.onvif_url:
         print(f"ONVIF: {found.onvif_url}")
-        print("ONVIF TCP port reachable; authentication/capabilities not yet verified." if port_reachable(found.onvif_url)
+        print("ONVIF TCP port reachable; authentication/capabilities not yet verified." if probe(port_reachable, found.onvif_url)
               else "ONVIF TCP port unreachable; check its mapping and firewall rules.")
     else:
         print("ONVIF mapping missing: PTZ needs a separate STA TCP forward to this camera's port 2020. Disabling firewall rules does not create it.")
     if found.events_origin:
         print(f"ONVIF PullPoint: {found.events_origin}")
-        print("Event TCP port reachable." if port_reachable(found.events_origin)
+        print("Event TCP port reachable." if probe(port_reachable, found.events_origin)
               else "Event TCP port unreachable; motion needs its own mapping and server-only firewall exception.")
     else:
         print("No TCP1024 event mapping found. Tapo motion PullPoint may need this separate mapping; do not open camera Internet access.")

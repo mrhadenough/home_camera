@@ -268,3 +268,24 @@ def test_protected_router_candidate_follows_only_exact_relative_auth_redirect(mo
     monkeypatch.setattr(discovery.http.client, "HTTPConnection", Connection)
     assert discovery._router_candidate("192.168.1.42", 0.6) == {"router_url": "http://192.168.1.42", "access": "login_required"}
     assert calls == [("GET", "/mappings", {"Connection": "close"}), ("GET", "/", {"Connection": "close"})]
+
+
+def test_monitor_expiry_between_login_challenge_and_password_post_sends_no_credentials(monkeypatch):
+    import io
+    import urllib.request
+
+    current = True
+    requests = []
+
+    def open_request(self, request, timeout):
+        nonlocal current
+        requests.append(request)
+        current = False  # The watcher expires after the unauthenticated GET.
+        return io.BytesIO(b'<input name="login_password">')
+
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", open_request)
+    with pytest.raises(DiscoveryError, match="Cannot read ESP32 mappings"):
+        discover_camera("http://192.168.1.42", router_password="private-router-password",
+                        network_ready=lambda: current)
+    assert len(requests) == 1
+    assert requests[0].get_method() == "GET" and requests[0].data is None

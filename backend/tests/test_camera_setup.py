@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import stat
 import sys
+import time
 from urllib.parse import quote
 
 import pytest
@@ -161,7 +162,7 @@ def fake_discovery(configure, monkeypatch, status="authentication_required"):
     env = configure.ROOT / ".env"
     env.write_text(env.read_text() + "ESP32_ROUTER_URL=http://router.local\nCAMERA_IPV4=192.168.4.2\n")
     calls = []
-    def discover(router, camera, password):
+    def discover(router, camera, password, *, network_ready=None):
         calls.append((router, camera, password))
         return DiscoveredCamera("192.168.4.2", "rtsp://router.local:8554/stream1")
     monkeypatch.setattr(configure, "discover_camera", discover)
@@ -310,6 +311,7 @@ def test_legacy_provisioning_refuses_to_silently_overwrite_ui_connections(config
 
 @pytest.mark.parametrize("found", [[], [{"router_url": "http://192.168.1.47", "access": "mappings_available"}]])
 def test_lan_scan_is_read_only_even_with_private_settings_present(configure, monkeypatch, capsys, found):
+    enable_monitored_router(configure)
     write_private(configure.ROOT / ".local/data/console.connections.json", '{"private":"not-for-scanning"}')
     before = {p: p.read_bytes() for p in configure.ROOT.rglob("*") if p.is_file()}
     monkeypatch.setattr(sys, "argv", ["configure_camera.py", "--scan-network", "192.168.1.0/24"])
@@ -331,3 +333,254 @@ def test_scan_rejects_configuration_mutation_flags(configure, monkeypatch, extra
     monkeypatch.setattr(configure, "scan_routers", lambda *a: pytest.fail("validate before scanning"))
     with pytest.raises(SystemExit):
         configure.main()
+
+
+def enable_monitored_router(configure, source="settings", router_url="http://192.168.1.46"):
+    """Synthetic authorization and observation only; never read deployment files."""
+    env = configure.ROOT / ".env"
+    env.write_text(env.read_text() + f"ESP32_ROUTER_URL={router_url}\nCAMERA_IPV4=192.168.4.2\n")
+    if source == "settings":
+        write_private(configure.ROOT / ".local/data/console.connections.json", json.dumps({
+            "version": 1, "values": {"router_url": router_url, "camera_ipv4": "192.168.4.2",
+                                      "router_password": "fixture-router-password"},
+        }))
+        # Settings, not this old .env destination/password, own the identity.
+        env.write_text(env.read_text().replace(router_url, "http://old-env.local"))
+        write_private(configure.ROOT / ".local/secrets/router_password", "fixture-unused-password")
+    else:
+        write_private(configure.ROOT / ".local/secrets/router_password", "fixture-router-password\n")
+    hostname, address = "esp32-nat-router.local", "192.168.1.42"
+    write_private(configure.ROOT / ".local/router-discovery/compose.json", json.dumps({"services": {
+        "api": {"environment": {"ROUTER_MDNS_HOSTNAME": hostname, "ROUTER_MDNS_IPV4": address},
+                "extra_hosts": {hostname: address}},
+        "media": {"extra_hosts": {hostname: address}},
+    }}))
+    now = time.time()
+    write_private(configure.ROOT / ".local/data/router-discovery.json", json.dumps({
+        "version": 1, "hostname": hostname, "observed_ipv4": address, "state": "ready",
+        "checked_at": now, "expires_at": now + 60,
+    }))
+
+
+def setup_snapshot(root):
+    return {p.relative_to(root): (p.read_bytes(), p.stat().st_mode)
+            for p in root.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("source", ["settings", "env"])
+@pytest.mark.parametrize("router_url", ["http://192.168.1.46", "https://192.168.1.46:8443/"])
+def test_read_only_discovery_uses_existing_transport_without_dns_or_policy_writes(
+        configure, monkeypatch, capsys, source, router_url):
+    from camera_console import discovery
+    from camera_console.router_firewall import Page
+
+    enable_monitored_router(configure, source, router_url)
+    before = setup_snapshot(configure.ROOT)
+    requests, probes = [], []
+
+    class Router:
+        def __init__(self, base, password=None, timeout=None):
+            requests.append((base, password))
+
+        def page(self, path):
+            assert path == "/mappings"
+            assert self.network_ready()
+            return Page.parse("""<table class="data-table">
+                <tr><th>Interface</th><th>Protocol</th><th>Ext. Port</th><th>Internal IP</th><th>Int. Port</th></tr>
+                <tr><td>STA</td><td>TCP</td><td>8554</td><td>192.168.4.2</td><td>554</td></tr>
+                <tr><td>STA</td><td>TCP</td><td>2020</td><td>192.168.4.2</td><td>2020</td></tr>
+                <tr><td>STA</td><td>TCP</td><td>1024</td><td>192.168.4.2</td><td>1024</td></tr>
+                </table>""")
+
+    monkeypatch.setattr(discovery, "Router", Router)
+    monkeypatch.setattr(configure, "discover_camera", discovery.discover_camera)
+    monkeypatch.setattr(discovery.socket, "getaddrinfo", lambda *a: pytest.fail("must not need host DNS"))
+    monkeypatch.setattr(configure, "probe_rtsp", lambda url: probes.append(url) or "authentication_required")
+    monkeypatch.setattr(configure, "port_reachable", lambda url: probes.append(url) or True)
+    monkeypatch.setattr("builtins.input", lambda *a: pytest.fail("no prompts"))
+    monkeypatch.setattr(configure, "getpass", lambda *a: pytest.fail("no camera credentials"))
+    monkeypatch.setattr(sys, "argv", ["configure_camera.py", "--discover-only"])
+    configure.main()
+    effective = router_url.replace("192.168.1.46", "192.168.1.42")
+    assert requests == [(effective, "fixture-router-password")]
+    assert probes == ["rtsp://192.168.1.42:8554/stream1",
+                      "http://192.168.1.42:2020/onvif/device_service", "http://192.168.1.42:1024"]
+    output = capsys.readouterr().out
+    assert f"Saved router identity: {router_url}" in output
+    assert f"Effective router: {effective} (monitored esp32-nat-router.local" in output
+    assert all(url in output for url in probes)
+    assert "fixture-" not in output
+    assert setup_snapshot(configure.ROOT) == before
+
+
+@pytest.mark.parametrize("source", ["settings", "env"])
+@pytest.mark.parametrize("override", ["cli", "environment"])
+@pytest.mark.parametrize("router_url", ["http://other.local", "http://192.168.1.42",
+                                        "http://esp32-nat-router.local", "http://192.168.1.46:8080",
+                                        "https://192.168.1.46"])
+def test_monitored_transport_never_aliases_an_overridden_origin(configure, monkeypatch, source, override, router_url):
+    calls = fake_discovery(configure, monkeypatch)
+    enable_monitored_router(configure, source)
+    # An unrelated explicit origin must not even depend on the saved monitor.
+    (configure.ROOT / ".local/router-discovery/compose.json").write_text("invalid")
+    argv = ["configure_camera.py", "--discover-only"]
+    if override == "cli":
+        argv += ["--router-url", router_url]
+    else:
+        monkeypatch.setenv("ESP32_ROUTER_URL", router_url)
+    monkeypatch.setattr(sys, "argv", argv)
+    configure.main()
+    assert calls == [(router_url, "192.168.4.2", None)]
+
+
+@pytest.mark.parametrize("override", ["cli", "environment"])
+def test_same_origin_selection_can_use_authorized_monitored_transport(configure, monkeypatch, override):
+    calls = fake_discovery(configure, monkeypatch)
+    enable_monitored_router(configure)
+    argv = ["configure_camera.py", "--discover-only"]
+    if override == "cli":
+        argv += ["--router-url", "http://192.168.1.46:80/"]
+    else:
+        monkeypatch.setenv("ESP32_ROUTER_URL", "http://192.168.1.46:80/")
+    monkeypatch.setattr(sys, "argv", argv)
+    configure.main()
+    assert calls == [("http://192.168.1.42:80/", "192.168.4.2", "fixture-router-password")]
+
+
+@pytest.mark.parametrize("change", [
+    {"state": "changed"}, {"state": "unavailable"}, {"state": "error"},
+    {"hostname": "other.local"}, {"observed_ipv4": "192.168.1.43"},
+    {"observed_ipv4": "8.8.8.8"}, {"checked_at": True}, {"checked_at": "invalid"},
+    {"checked_at": float("inf")}, {"checked_at": time.time() + 3600},
+    {"expires_at": 0}, {"version": True},
+])
+def test_read_only_monitored_discovery_fails_closed_on_invalid_watcher(
+        configure, monkeypatch, capsys, change):
+    enable_monitored_router(configure)
+    path = configure.ROOT / ".local/data/router-discovery.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), **change}))
+    assert_monitored_discovery_fails_closed(configure, monkeypatch, capsys)
+
+
+def assert_monitored_discovery_fails_closed(configure, monkeypatch, capsys):
+    before = setup_snapshot(configure.ROOT)
+    monkeypatch.setattr(sys, "argv", ["configure_camera.py", "--discover-only"])
+    monkeypatch.setattr(configure, "discover_camera", lambda *a: pytest.fail("no request or saved-IP fallback"))
+    monkeypatch.setattr(configure, "probe_rtsp", lambda *a: pytest.fail("no probe"))
+    monkeypatch.setattr(configure, "port_reachable", lambda *a: pytest.fail("no probe"))
+    with pytest.raises(SystemExit) as exc:
+        configure.main()
+    assert exc.value.code == 2
+    output = capsys.readouterr().err
+    assert "Monitored router transport is invalid or not current" in output
+    assert "fallback is disabled" in output and "fixture-" not in output
+    assert setup_snapshot(configure.ROOT) == before
+
+
+@pytest.mark.parametrize("filename", ["router-discovery/compose.json", "data/router-discovery.json"])
+@pytest.mark.parametrize("damage", ["missing", "malformed", "null", "oversized", "symlink"])
+def test_read_only_monitor_rejects_bad_files(configure, monkeypatch, capsys, filename, damage):
+    enable_monitored_router(configure)
+    path = configure.ROOT / ".local" / filename
+    if damage == "missing":
+        path.unlink()
+        if filename.startswith("router-discovery/"):
+            # Observation alone is not authorization. Without an applied override,
+            # static discovery retains its existing credential scoping.
+            calls = fake_discovery(configure, monkeypatch)
+            monkeypatch.setattr(sys, "argv", ["configure_camera.py", "--discover-only"])
+            configure.main()
+            assert calls == [("http://192.168.1.46", "192.168.4.2", "fixture-router-password")]
+            return
+    elif damage == "symlink":
+        target = path.with_suffix(".target")
+        path.rename(target)
+        path.symlink_to(target)
+    else:
+        path.write_text({"malformed": "not JSON fixture-private-detail", "null": "null",
+                         "oversized": "x" * 8193}[damage])
+    assert_monitored_discovery_fails_closed(configure, monkeypatch, capsys)
+
+
+@pytest.mark.parametrize("damage", ["mismatched_media", "extra_service", "public_ip", "bad_name"])
+def test_read_only_monitor_rejects_unauthorized_override_shapes(configure, monkeypatch, capsys, damage):
+    enable_monitored_router(configure)
+    path = configure.ROOT / ".local/router-discovery/compose.json"
+    document = json.loads(path.read_text())
+    if damage == "mismatched_media":
+        document["services"]["media"]["extra_hosts"]["esp32-nat-router.local"] = "192.168.1.43"
+    elif damage == "extra_service":
+        document["services"]["other"] = {}
+    elif damage == "public_ip":
+        document = json.loads(path.read_text().replace("192.168.1.42", "8.8.8.8"))
+    else:
+        document = json.loads(path.read_text().replace("esp32-nat-router.local", "router.example"))
+    path.write_text(json.dumps(document))
+    assert_monitored_discovery_fails_closed(configure, monkeypatch, capsys)
+
+
+def test_read_only_monitor_rejects_stale_lease_without_refreshing_it(configure, monkeypatch, capsys):
+    enable_monitored_router(configure)
+    now = time.time()
+    monkeypatch.setattr("camera_console.router_network.time.time", lambda: now + 120)
+    assert_monitored_discovery_fails_closed(configure, monkeypatch, capsys)
+
+
+def test_monitored_discovery_failure_never_retries_saved_ip(configure, monkeypatch, capsys):
+    enable_monitored_router(configure)
+    calls = []
+
+    def fail(router, camera, password, *, network_ready=None):
+        calls.append((router, camera, password))
+        raise configure.DiscoveryError("Fixture mappings failure")
+
+    monkeypatch.setattr(sys, "argv", ["configure_camera.py", "--discover-only"])
+    monkeypatch.setattr(configure, "discover_camera", fail)
+    before = setup_snapshot(configure.ROOT)
+    with pytest.raises(SystemExit):
+        configure.main()
+    assert calls == [("http://192.168.1.42", "192.168.4.2", "fixture-router-password")]
+    assert "Fixture mappings failure" in capsys.readouterr().err
+    assert setup_snapshot(configure.ROOT) == before
+
+
+@pytest.mark.parametrize("expire_after", ["mappings", "rtsp", "onvif"])
+def test_cli_rechecks_monitor_before_each_probe(configure, monkeypatch, capsys, expire_after):
+    from camera_console.discovery import DiscoveredCamera
+
+    enable_monitored_router(configure)
+    state_file = configure.ROOT / ".local/data/router-discovery.json"
+    calls = []
+
+    def expire():
+        data = json.loads(state_file.read_text())
+        state_file.write_text(json.dumps({**data, "state": "unavailable"}))
+
+    def discover(router, camera, password, *, network_ready):
+        assert network_ready()
+        if expire_after == "mappings":
+            expire()
+        return DiscoveredCamera("192.168.4.2", "rtsp://192.168.1.42:8554/stream1",
+                                "http://192.168.1.42:2020/onvif/device_service", "http://192.168.1.42:1024")
+
+    def rtsp(url):
+        calls.append("rtsp")
+        if expire_after == "rtsp":
+            expire()
+        return "authentication_required"
+
+    def reachable(url):
+        calls.append("onvif")
+        if expire_after == "onvif":
+            expire()
+        return True
+
+    monkeypatch.setattr(configure, "discover_camera", discover)
+    monkeypatch.setattr(configure, "probe_rtsp", rtsp)
+    monkeypatch.setattr(configure, "port_reachable", reachable)
+    monkeypatch.setattr(sys, "argv", ["configure_camera.py", "--discover-only"])
+    with pytest.raises(SystemExit) as exc:
+        configure.main()
+    assert exc.value.code == 2
+    assert calls == {"mappings": [], "rtsp": ["rtsp"], "onvif": ["rtsp", "onvif"]}[expire_after]
+    assert "no probe sent" in capsys.readouterr().err

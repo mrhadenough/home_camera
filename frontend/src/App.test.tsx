@@ -21,8 +21,8 @@ beforeEach(() => {
 
 async function openConsole() {
   render(<App />)
-  await screen.findByRole('heading', { name: 'Live view' })
-  await waitFor(() => expect(screen.queryByText('Loading server diagnostics…')).not.toBeInTheDocument())
+  await screen.findByRole('heading', { name: 'Camera' })
+  await waitFor(() => expect(screen.queryByText('Checking connection…')).not.toBeInTheDocument())
 }
 async function openLogin() {
   overrides['/api/session'] = () => response({}, 401)
@@ -47,7 +47,7 @@ describe('Camera console', () => {
     await screen.findByRole('heading', { name: 'Session ended' })
     expect(screen.queryByLabelText('Password')).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Reconnect' }))
-    await screen.findByRole('heading', { name: 'Live view' })
+    await screen.findByRole('heading', { name: 'Camera' })
     expect(fetchMock.mock.calls.filter(([url]) => String(url) === '/api/session')).toHaveLength(2)
   })
 
@@ -61,7 +61,7 @@ describe('Camera console', () => {
     expect(fetchMock.mock.calls.filter(([url]) => String(url) === '/api/session')).toHaveLength(1)
     delete overrides['/api/camera']
     await user.click(screen.getByRole('button', { name: 'Reconnect' }))
-    await screen.findByRole('heading', { name: 'Live view' })
+    await screen.findByRole('heading', { name: 'Camera' })
   })
 
   it('returns to password login if the server disables passwordless mode during reconnection', async () => {
@@ -101,7 +101,7 @@ describe('Camera console', () => {
     expect(screen.queryByLabelText('Password')).not.toBeInTheDocument()
     rejectFirewall = false
     await user.click(screen.getByRole('button', { name: 'Reconnect' }))
-    await screen.findByRole('heading', { name: 'Live view' })
+    await screen.findByRole('heading', { name: 'Camera' })
     expect(fetchMock.mock.calls.filter(([url]) => String(url) === '/api/session')).toHaveLength(2)
   })
 
@@ -111,7 +111,7 @@ describe('Camera console', () => {
     const user = userEvent.setup()
     await openLogin()
     await fillLogin(user)
-    await screen.findByRole('heading', { name: 'Live view' })
+    await screen.findByRole('heading', { name: 'Camera' })
     expect(fetchMock).toHaveBeenCalledWith('/api/login', expect.objectContaining({
       method: 'POST', credentials: 'same-origin', body: JSON.stringify({ username: 'operator', password: 'not-a-real-password' }),
     }))
@@ -131,13 +131,13 @@ describe('Camera console', () => {
     delete overrides['/api/login']
     await user.type(screen.getByLabelText('Password'), 'retry-password')
     await user.click(screen.getByRole('button', { name: 'Sign in' }))
-    await screen.findByRole('heading', { name: 'Live view' })
+    await screen.findByRole('heading', { name: 'Camera' })
   })
 
   it('keeps all hardware controls disabled with reasons and never renders fake media or inline styles', async () => {
     const user = userEvent.setup()
     await openConsole()
-    expect(screen.getByRole('region', { name: 'Offline video placeholder' })).toHaveTextContent('not a live feed')
+    expect(screen.getByRole('region', { name: 'Offline video placeholder' })).toHaveTextContent('No live feed yet')
     for (const name of ['Snapshot', 'Audio']) {
       const button = screen.getByRole('button', { name })
       expect(button).toBeDisabled()
@@ -171,7 +171,7 @@ describe('Camera console', () => {
     expect(screen.getByText('No events to show')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Refresh recordings' })).toBeEnabled()
     await user.click(screen.getByRole('button', { name: 'Settings' }))
-    expect(screen.getByRole('heading', { name: 'Settings & diagnostics' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Settings' })).toBeInTheDocument()
     expect(screen.getByText('OK · demo API only')).toBeInTheDocument()
     expect(screen.getByText('0.1.0')).toBeInTheDocument()
     expect(window.location.pathname).toBe('/')
@@ -186,7 +186,7 @@ describe('Camera console', () => {
     expect(screen.queryByRole('navigation')).not.toBeInTheDocument()
     delete overrides['/api/session']
     await user.click(screen.getByRole('button', { name: 'Retry connection' }))
-    await screen.findByRole('heading', { name: 'Live view' })
+    await screen.findByRole('heading', { name: 'Camera' })
   })
 
   it('distinguishes unavailable history from an empty library and retries a failed resource', async () => {
@@ -226,7 +226,7 @@ describe('Camera console', () => {
     await openConsole()
     await user.click(screen.getByRole('button', { name: 'Sign out' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('You are still signed in')
-    expect(screen.getByRole('heading', { name: 'Live view' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Camera' })).toBeInTheDocument()
     delete overrides['/api/logout']
     await user.click(screen.getByRole('button', { name: 'Sign out' }))
     await screen.findByRole('heading', { name: 'Sign in to your console' })
@@ -256,10 +256,11 @@ describe('Camera console', () => {
     act(() => { MockMediaSource.instances[0].open(); MockSocket.instances[0].negotiate() })
     const video = screen.getByLabelText('Configured camera stream') as HTMLVideoElement
     giveVideoFrames(video); fireEvent.playing(video)
-    const count = fetchMock.mock.calls.length
+    const nonDiagnosticCalls = () => fetchMock.mock.calls.filter(([url]) => url !== '/api/settings/connection-status').length
+    const count = nonDiagnosticCalls()
     vi.useFakeTimers()
     try { await act(async () => { vi.advanceTimersByTime(60000) }) } finally { vi.useRealTimers() }
-    expect(fetchMock).toHaveBeenCalledTimes(count)
+    expect(nonDiagnosticCalls()).toBe(count)
     await user.click(screen.getByRole('button', { name: 'More controls' }))
     await user.click(screen.getByRole('button', { name: 'Refresh camera' }))
     await waitFor(() => expect(fetchMock.mock.calls.filter(([url]) => url === '/api/camera')).toHaveLength(2))
@@ -273,10 +274,10 @@ describe('Camera console', () => {
     expect(await screen.findByRole('heading', { name: 'Camera Internet firewall' })).toBeInTheDocument()
     expect(fetchMock.mock.calls.filter(([url]) => url === '/api/camera-internet')).toHaveLength(1)
     expect(MockSocket.instances[0].close).toHaveBeenCalledOnce()
-    const afterSettings = fetchMock.mock.calls.length
+    const afterSettings = nonDiagnosticCalls()
     vi.useFakeTimers()
     try { await act(async () => { vi.advanceTimersByTime(60000) }) } finally { vi.useRealTimers() }
-    expect(fetchMock).toHaveBeenCalledTimes(afterSettings)
+    expect(nonDiagnosticCalls()).toBe(afterSettings)
   })
 
   it('reports server-armed motion clips in live mode without enabling tracking', async () => {

@@ -278,7 +278,7 @@ describe('Camera Internet firewall card', () => {
   it('fetches on each Settings entry, not when other pages open or form choices change', async () => {
     const user = userEvent.setup()
     render(<App />)
-    await screen.findByRole('heading', { name: 'Live view' })
+    await screen.findByRole('heading', { name: 'Camera' })
     const reads = () => fetchMock.mock.calls.filter(([url, init]) => url === '/api/camera-internet' && !init?.method)
     expect(reads()).toHaveLength(0)
     await user.click(screen.getByRole('button', { name: 'Settings' }))
@@ -322,7 +322,7 @@ describe('Camera Internet firewall card', () => {
     if (kind === 'read') fetchMock.mockImplementation(async url => url === '/api/camera-internet' ? response({}, 401) : response(responses[String(url)]))
     else mutation = () => response({}, 401)
     render(<App />)
-    await screen.findByRole('heading', { name: 'Live view' })
+    await screen.findByRole('heading', { name: 'Camera' })
     await user.click(screen.getByRole('button', { name: 'Settings' }))
     if (kind === 'mutation') {
       await screen.findByText('Blocked — verified by server')

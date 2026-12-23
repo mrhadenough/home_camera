@@ -49,6 +49,43 @@ const payload = () => JSON.parse(puts().at(-1)![1]!.body as string)
 async function savedMessage() { await screen.findByText(/^Connections saved\./) }
 
 describe('Connection settings', () => {
+  it.each([
+    ['router_url', 'Router URL', 'Needs attention · check this value.'],
+    ['router_password', 'Router password', 'Enter the router administrator password to detect camera addresses automatically.'],
+    ['camera_ipv4', 'Camera IPv4', 'Needs attention · check this value.'],
+  ])('associates %s errors with a dismissible tooltip instead of an inline hint', async (field, label, message) => {
+    const user = userEvent.setup()
+    await open({ checks: [{ id: 'discovery', status: 'error', fields: [field] }] })
+    const input = screen.getByLabelText(label)
+    const tooltip = screen.getByRole('tooltip')
+    expect(tooltip).toHaveTextContent(message)
+    expect(tooltip).toHaveClass('field-tooltip')
+    expect(tooltip).toHaveAttribute('id', `help-${field}`)
+    expect(input).toHaveAttribute('aria-invalid', 'true')
+    expect(input.getAttribute('aria-describedby')?.split(' ')).toContain(tooltip.id)
+    expect(input).toHaveAccessibleDescription(expect.stringContaining(message))
+    expect(input.parentElement).toContainElement(tooltip)
+    const fields = input.closest('.router-fields')!
+    expect(fields).not.toHaveAttribute('data-tooltip-dismissed')
+    await user.click(input)
+    await user.keyboard('{Escape}')
+    expect(fields).toHaveAttribute('data-tooltip-dismissed', 'true')
+    await user.unhover(input)
+    await user.hover(input)
+    expect(fields).not.toHaveAttribute('data-tooltip-dismissed')
+    await user.keyboard('{Escape}')
+    await user.tab()
+    await user.tab({ shift: true })
+    expect(fields).not.toHaveAttribute('data-tooltip-dismissed')
+  })
+
+  it('does not render router tooltips when the fields need no attention', async () => {
+    await open()
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Router password')).toHaveAttribute('aria-describedby', 'router-password-help')
+    expect(screen.getByLabelText('Router URL')).toHaveAttribute('aria-describedby', 'router-routing-help')
+  })
+
   it('links to the saved router firewall in a separate tab without using draft addresses or credentials', async () => {
     await open()
     const link = screen.getByRole('link', { name: 'Open router firewall' })
@@ -71,10 +108,25 @@ describe('Connection settings', () => {
     expect(screen.queryByRole('link', { name: 'Open router firewall' })).not.toBeInTheDocument()
   })
 
+  it('shows connection addresses as read-only details, not separate IP or URI inputs', async () => {
+    await open()
+    for (const label of ['RTSP URL', 'ONVIF URL', 'ONVIF events origin']) {
+      expect(screen.queryByRole('textbox', { name: label })).not.toBeInTheDocument()
+      expect(screen.getByLabelText(label).tagName).toBe('CODE')
+    }
+    expect(screen.getByLabelText('RTSP URL')).toHaveTextContent(saved.values.rtsp_url)
+    expect(screen.getByLabelText('ONVIF URL')).toHaveTextContent(saved.values.onvif_url)
+    expect(screen.getByText('Connection details & audio').closest('details')).not.toHaveAttribute('open')
+    expect(screen.getByRole('button', { name: 'Save connections' })).toBeDisabled()
+  })
+
   it('displays the named router transport instead of the old IP while preserving policy identity on save', async () => {
     const policyUrl = 'http://192.168.1.46'
     persisted.values.router_url = policyUrl
     persisted.router_transport = { hostname: 'esp32-nat-router.local', router_url: 'http://esp32-nat-router.local' }
+    persisted.values.rtsp_url = 'rtsp://192.168.1.46:8554/stream2'
+    persisted.values.onvif_url = 'http://192.168.1.46:2020/onvif/device_service'
+    persisted.values.onvif_events_origin = 'http://192.168.1.46:1024'
     persisted.restart_required = true
     fetchMock.mockImplementation(async url => response(url === '/api/router-network'
       ? { enabled: true, hostname: 'esp32-nat-router.local', active_ipv4: '192.168.1.42', observed_ipv4: '192.168.1.42', state: 'ready', checked_at: null, changed_at: null }
@@ -82,6 +134,10 @@ describe('Connection settings', () => {
     await open()
     expect(screen.getByRole('link', { name: 'Open router firewall' })).toHaveAttribute('href', 'http://esp32-nat-router.local/firewall')
     expect(screen.getByLabelText('Router URL')).toHaveValue('http://esp32-nat-router.local')
+    expect(screen.getByLabelText('RTSP URL')).toHaveTextContent('rtsp://esp32-nat-router.local:8554/stream2')
+    expect(screen.getByLabelText('ONVIF URL')).toHaveTextContent('http://esp32-nat-router.local:2020/onvif/device_service')
+    expect(screen.getByLabelText('ONVIF events origin')).toHaveTextContent('http://esp32-nat-router.local:1024')
+    expect(screen.getByLabelText('RTSP URL')).not.toHaveTextContent('192.168.1.46')
     expect(screen.getByText('Saved firewall restoration identity')).toBeInTheDocument()
     expect(screen.getByText(policyUrl)).toBeInTheDocument()
     expect(screen.getByText(/It is not the current transport address/)).toBeInTheDocument()
@@ -94,6 +150,8 @@ describe('Connection settings', () => {
     submit()
     await savedMessage()
     expect(payload().router_url).toBe(policyUrl)
+    expect(payload().rtsp_url).toBe('rtsp://192.168.1.46:8554/stream2')
+    expect(payload().onvif_url).toBe('http://192.168.1.46:2020/onvif/device_service')
     expect(payload().router_password).toBeNull()
     expect(screen.getByLabelText('Router URL')).toHaveValue('http://esp32-nat-router.local')
   })
@@ -117,9 +175,8 @@ describe('Connection settings', () => {
     expect(screen.getByLabelText('Camera password')).toHaveValue('')
     const router = screen.getByRole('group', { name: 'Router · applies immediately' })
     expect(within(router).getByLabelText('Camera IPv4')).toBeInTheDocument()
-    expect(router).toHaveTextContent('not to the camera account')
-    expect(router).toHaveTextContent('reserved LAN IP')
-    expect(router).toHaveTextContent('Docker may not resolve .local')
+    expect(router).toHaveTextContent('not the video address')
+    expect(router).toHaveTextContent('Internet access is not required for local video')
     change('Camera IPv4', '192.168.1.21')
     submit()
     await savedMessage()
@@ -157,7 +214,6 @@ describe('Connection settings', () => {
     const user = userEvent.setup()
     await open()
     change('Router URL', 'http://192.168.1.5')
-    change('RTSP URL', 'rtsp://192.168.1.21/stream1')
     change('Router password', 'discard-router')
     change('Camera password', 'discard-camera')
     await user.click(screen.getByLabelText('Clear saved router password (passwordless router)'))
@@ -179,7 +235,7 @@ describe('Connection settings', () => {
     const user = userEvent.setup()
     await open()
     await user.click(screen.getByLabelText('Clear saved camera password (demo only)'))
-    await user.selectOptions(screen.getByLabelText('Saved camera mode'), 'live')
+    await user.selectOptions(screen.getByLabelText('Camera mode'), 'live')
     expect(screen.queryByLabelText('Clear saved camera password (demo only)')).not.toBeInTheDocument()
     submit()
     await savedMessage()
@@ -190,9 +246,6 @@ describe('Connection settings', () => {
   it.each([
     ['Router URL', 'https://192.168.1.1', 'Router', 'Router password', 'router_password'],
     ['Router URL', 'http://192.168.1.1:8080', 'Router', 'Router password', 'router_password'],
-    ['RTSP URL', 'rtsp://192.168.1.21/stream1', 'Camera', 'Camera password', 'camera_password'],
-    ['ONVIF URL', 'https://192.168.1.20/onvif/device_service', 'Camera', 'Camera password', 'camera_password'],
-    ['ONVIF events origin', 'http://192.168.1.2:8081', 'Camera', 'Camera password', 'camera_password'],
   ])('guards a saved secret when %s changes to %s', async (label, destination, kind, passwordLabel, passwordKey) => {
     await open()
     change(label, destination)
@@ -207,12 +260,12 @@ describe('Connection settings', () => {
     expect(screen.getByLabelText(passwordLabel)).toHaveValue('')
   })
 
-  it.each(['Router URL', 'RTSP URL', 'ONVIF URL', 'ONVIF events origin'])('does not demand a nonexistent stored secret for %s in demo mode', async label => {
+  it.each(['Router URL'])('does not demand a nonexistent stored secret for %s in demo mode', async label => {
     persisted.router_password_set = false
     persisted.camera_password_set = false
     persisted.values.camera_mode = 'demo'
     await open()
-    change(label, label === 'RTSP URL' ? 'rtsp://192.168.1.25/stream1' : 'http://192.168.1.25:8081')
+    change(label, 'http://192.168.1.25:8081')
     submit()
     await savedMessage()
     expect(payload()).toMatchObject({ router_password: null, camera_password: null })
@@ -223,7 +276,7 @@ describe('Connection settings', () => {
     persisted.values.camera_mode = 'demo'
     const user = userEvent.setup()
     await open()
-    await user.selectOptions(screen.getByLabelText('Saved camera mode'), 'live')
+    await user.selectOptions(screen.getByLabelText('Camera mode'), 'live')
     submit()
     expect(screen.getByRole('alert')).toHaveTextContent('Live camera setup requires entering a camera password')
     expect(puts()).toHaveLength(0)
@@ -233,20 +286,15 @@ describe('Connection settings', () => {
     expect(payload().camera_password).toBe('first-live-password')
   })
 
-  it('preserves passwords for path-only changes and equivalent default-port origins', async () => {
+  it('preserves passwords for equivalent default-port origins', async () => {
     await open()
-    change('Router URL', 'http://192.168.1.1:80/api')
-    change('RTSP URL', 'rtsp://192.168.1.20:554/stream2')
-    change('ONVIF URL', 'http://192.168.1.20:80/other_service')
+    change('Router URL', 'http://192.168.1.1:80')
     submit()
     await savedMessage()
     expect(payload()).toMatchObject({ router_password: null, camera_password: null })
   })
 
   it.each([
-    ['RTSP URL', 'rtsps://192.168.1.20/stream1'],
-    ['RTSP URL', 'http://192.168.1.20/stream1'],
-    ['ONVIF URL', 'http://user:secret@192.168.1.20/onvif'],
     ['Router URL', 'not a URL'],
   ])('rejects unsupported or credential-bearing URL %s: %s before sending', async (label, value) => {
     await open()
@@ -386,11 +434,11 @@ describe('Connection settings', () => {
     persisted.restart_required = true
     await open({ activeMode: 'demo' })
     const status = screen.getByRole('status')
-    expect(status).toHaveTextContent('Saved is not active')
-    expect(status).toHaveTextContent('Stop recording before recreating both API and media')
-    expect(status).toHaveTextContent('Reconnect this console after recreation')
-    expect(status).toHaveTextContent('docker compose up -d --force-recreate api media')
-    expect(screen.getByLabelText('Saved camera mode')).toHaveValue('live')
+    expect(status).toHaveTextContent('Camera services are not ready for the saved settings')
+    expect(status).toHaveTextContent('Stop recordings before running')
+    expect(status).toHaveTextContent('Reconnect this console afterward')
+    expect(status).toHaveTextContent('make camera-apply')
+    expect(screen.getByLabelText('Camera mode')).toHaveValue('live')
     expect(screen.getByText(/Active camera mode:/)).toHaveTextContent('Demo (server reported)')
   })
 })

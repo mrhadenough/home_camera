@@ -9,6 +9,8 @@ import time
 
 from .config import Settings
 from .router_firewall import FirewallError, Router, State, Toggle, decode
+from .firewall_migration import detected_proposal
+from .router_network import RouterNetwork
 
 log = logging.getLogger(__name__)
 
@@ -30,7 +32,6 @@ class CameraFirewall:
         route = {"connect_host": settings.router_hostname} if settings.router_hostname else {}
         router = Router(settings.router_url, password=password, timeout=2, **route)
         if settings.router_hostname:
-            from .router_network import RouterNetwork
             router.network_ready = RouterNetwork(settings).ready
         key = hashlib.sha256((router.base + "|" + settings.camera_ipv4).encode()).hexdigest()[:16]
         directory = settings.database.parent / "firewall"
@@ -39,6 +40,7 @@ class CameraFirewall:
         self.snapshot = State(directory / f"{key}.rules.json")
         self.plan = State(directory / f"{key}.access.json")
         self.toggle = Toggle(router, settings.camera_ipv4, self.snapshot)
+        self.network = RouterNetwork(settings)
 
     @contextmanager
     def locked(self):
@@ -73,6 +75,23 @@ class CameraFirewall:
         return dict(configured=configured, access="unknown",
                     mode="unknown" if configured else "not_configured", restore_at=None, message=message)
 
+    def destination_status(self, result, rules):
+        """Enrich access state with read-only, explicitly unapproved ACL candidates."""
+        network = self.network.status()
+        if network["enabled"] and network["state"] == "ready":
+            try:
+                proposal = detected_proposal(rules, self.toggle.camera, network["active_ipv4"])
+                if proposal:
+                    result["destination_migration"] = proposal
+                    result["message"] += (
+                        f" Service destinations still target {proposal['source']}; "
+                        f"proposed migration to {proposal['target']} ({proposal['rule_count']} rules). "
+                        "Review with scripts/migrate_firewall.py; explicit approval and a blocked policy are required."
+                    )
+            except (FirewallError, ValueError):
+                result["message"] += " Service destinations need manual review; no automatic ACL changes were made."
+        return result
+
     def status_locked(self):
         plan = self.read_plan()
         rules, matches = self.toggle.status()
@@ -82,8 +101,9 @@ class CameraFirewall:
                 return self.unknown("Camera deny is not a unique terminal rule; inspect the router.")
             if saved is not None and rules != decode(saved["before"]):
                 return self.unknown("Rules differ from the saved policy; inspect the router before changing access.")
-            return dict(configured=True, access="blocked", mode="blocked", restore_at=None,
-                        message="Camera IPv4 catch-all deny is present. Rule state only, not a connectivity audit.")
+            return self.destination_status(
+                dict(configured=True, access="blocked", mode="blocked", restore_at=None,
+                     message="Camera IPv4 catch-all deny is present. Rule state only, not a connectivity audit."), rules)
         if saved is None or rules != decode(saved["off"]):
             return self.unknown("Camera block is absent or rules changed outside this console. Inspect the router.")
         if plan is None or plan["mode"] == "blocked":
@@ -93,8 +113,8 @@ class CameraFirewall:
         message = "Camera IPv4 catch-all deny is absent; telemetry and queued uploads may be sent."
         if self.restore_failed or (plan["mode"] == "temporary" and time.time() >= plan["restore_at"]):
             message += " Automatic restoration is pending or failed; verify the router immediately."
-        return dict(configured=True, access="allowed", mode=plan["mode"],
-                    restore_at=plan["restore_at"], message=message)
+        return self.destination_status(dict(configured=True, access="allowed", mode=plan["mode"],
+                                            restore_at=plan["restore_at"], message=message), rules)
 
     def status(self):
         if not self.configured:
@@ -166,12 +186,16 @@ class CameraFirewall:
     def monitor(self):
         """Observe policy even with no browser open; never repair unknown ACL drift."""
         status = self.status()
-        health = (status["access"], status["mode"])
+        migration = status.get("destination_migration")
+        health = (status["access"], status["mode"], repr(migration))
         if health != self.last_health:
             if status["access"] == "unknown":
                 log.warning("Camera firewall health is unknown; inspect router connectivity and policy. Monitoring will retry without rewriting ACLs.")
             elif self.last_health is not None:
-                log.info("Camera firewall policy is observable again (access=%s, mode=%s).", *health)
+                log.info("Camera firewall policy is observable again (access=%s, mode=%s).", *health[:2])
+            if migration:
+                log.warning("Camera service ACL destination migration proposed (%s -> %s, %s rules); explicit operator approval required.",
+                            migration["source"], migration["target"], migration["rule_count"])
         self.last_health = health
         self.health_checked_at = time.time()
         return status

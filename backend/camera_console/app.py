@@ -25,6 +25,7 @@ from .recordings import RecordingError, Recordings
 from .events import Events
 from .features import FeatureSettings, FeatureStore
 from .connections import ConnectionStore, ConnectionUpdate
+from .connection_status import ConnectionDiagnostics, ConnectionStatus
 from .monitoring import RecoveryMonitor
 
 
@@ -91,6 +92,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     if isinstance(camera, LiveCamera) and camera.onvif:
         camera.onvif.network_ready = connections.network.ready
     media.set_source(connections.media_source)
+    diagnostics = ConnectionDiagnostics(connections, media)
     firewall = CameraFirewall(settings, password=connections.value.router_password.get_secret_value())
     recordings = Recordings(settings, source=connections.media_source)
     recordings.network_ready = connections.network.ready
@@ -127,6 +129,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             yield
         finally:
+            await diagnostics.close()
             pair_task.cancel()
             await asyncio.gather(pair_task, return_exceptions=True)
             await asyncio.to_thread(recovery.stop)
@@ -140,6 +143,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.events = events
     app.state.recovery = recovery
     app.state.connections = connections
+    app.state.connection_diagnostics = diagnostics
     app.state.firewall = firewall
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[urlsplit(settings.origin).hostname])
     app.add_middleware(BodyLimitMiddleware)
@@ -224,6 +228,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/router-network", dependencies=[Depends(authenticated)])
     def router_network():
         return connections.network.status()
+
+
+    @app.get("/api/settings/connection-status", response_model=ConnectionStatus, response_model_exclude_none=True,
+             dependencies=[Depends(authenticated)])
+    async def connection_status():
+        return await diagnostics.status()
 
 
     @app.get("/api/settings/connections", dependencies=[Depends(authenticated)])

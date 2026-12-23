@@ -207,11 +207,15 @@ class Router:
             raise FirewallError('Unsupported or malformed firewall rows; no changes made by parsing.') from exc
         return result
 
-    def delete(self, index):
-        self.page_mutation({'del_acl': '2', 'del_idx': str(index)})
+    def delete(self, index, *, acl=2):
+        if type(acl) is not int or acl not in (0, 2):
+            raise FirewallError('Only managed ingress/camera ACLs can be changed.')
+        self.page_mutation({'del_acl': str(acl), 'del_idx': str(index)})
 
-    def add(self, rule):
-        self.page_mutation(dict(acl_action='Add Rule', acl_list='2', proto=str(rule.proto),
+    def add(self, rule, *, acl=2):
+        if type(acl) is not int or acl not in (0, 2):
+            raise FirewallError('Only managed ingress/camera ACLs can be changed.')
+        self.page_mutation(dict(acl_action='Add Rule', acl_list=str(acl), proto=str(rule.proto),
                                 src_ip=rule.src, src_port=str(rule.sport or '*'),
                                 dst_ip=rule.dst, dst_port=str(rule.dport or '*'),
                                 action=str(rule.action)))

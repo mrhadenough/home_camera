@@ -16,6 +16,14 @@ MIME = re.compile(r'^video/mp4;\s*codecs="[A-Za-z0-9., ]{1,220}"$')
 quiet_logger = logging.Logger("camera-media-transport", level=logging.CRITICAL + 1)
 
 
+class FixedGatewayConnect(connect):
+    """Never follow gateway redirects to another endpoint or destination."""
+
+    def process_redirect(self, exc):
+        return exc
+
+
+
 class SessionEnded(Exception):
     pass
 
@@ -49,7 +57,7 @@ class MediaRelay:
         self.camera = camera
         self.sessions = sessions
         self.origin = origin
-        self.connector = connector or connect
+        self.connector = connector or FixedGatewayConnect
         self.slots = asyncio.BoundedSemaphore(4)
         self.session_interval = 1.0
         self.network_ready = lambda: True

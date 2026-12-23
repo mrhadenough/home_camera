@@ -98,9 +98,12 @@ def camera_from_mappings(page: Page, router_url: str, camera_ipv4: str = "") -> 
     return DiscoveredCamera(target, f"rtsp://{authority}:{next(iter(ports))}/stream1", onvif, events)
 
 
-def discover_camera(router_url: str, camera_ipv4: str = "", router_password: str | None = None):
+def discover_camera(router_url: str, camera_ipv4: str = "", router_password: str | None = None,
+                    *, network_ready=None):
     try:
         router = Router(router_url, password=router_password, timeout=3)
+        if network_ready is not None:
+            router.network_ready = network_ready
         page = router.page("/mappings")
     except (FirewallError, ValueError):
         raise DiscoveryError("Cannot read ESP32 mappings; check its address, connectivity and private router password") from None

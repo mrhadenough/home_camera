@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { api, ApiError } from './api'
-import type { ConnectionSettings as Settings, ConnectionValues, Session } from './api'
+import type { ConnectionCheck, ConnectionSettings as Settings, ConnectionValues, DiscoveredConnections, Session } from './api'
 import RouterNetworkStatus from './RouterNetworkStatus'
 
 // URL.origin is "null" for RTSP. Compare normalized scheme/host/port instead,
@@ -36,9 +36,21 @@ function routerFirewallUrl(value?: string) {
   } catch { return undefined }
 }
 
+// Show the authorized transport, but keep durable policy identities in saved
+// values so DHCP changes do not migrate credentials or firewall restoration keys.
+function endpointHost(value: string, from: string, to: string) {
+  if (!value || !from || !to) return value
+  try {
+    const url = new URL(value)
+    if (url.hostname !== from) return value
+    url.hostname = to
+    return url.href.replace(/\/$/, value.endsWith('/') ? '/' : '')
+  } catch { return value }
+}
 
-export default function ConnectionSettings({ session, onExpired, onSaved, activeMode }: {
-  session: Session; onExpired: () => void; onSaved: () => void; activeMode?: 'demo' | 'live'
+
+export default function ConnectionSettings({ session, onExpired, onSaved, activeMode, checks, discovered }: {
+  session: Session; onExpired: () => void; onSaved: () => void; activeMode?: 'demo' | 'live'; checks?: ConnectionCheck[]; discovered?: DiscoveredConnections
 }) {
   const [settings, setSettings] = useState<Settings>()
   const [values, setValues] = useState<ConnectionValues>()
@@ -52,6 +64,9 @@ export default function ConnectionSettings({ session, onExpired, onSaved, active
   const [attempt, setAttempt] = useState(0)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
+  const [autoFields, setAutoFields] = useState<string[]>([])
+  const [routerHintDismissed, setRouterHintDismissed] = useState(false)
+  const savedDiscovery = useRef<DiscoveredConnections | undefined>(undefined)
   const controller = useRef<AbortController | null>(null)
   const saving = useRef(false)
   // Parent diagnostics refreshes may replace inline callbacks, not the saved draft.
@@ -78,15 +93,70 @@ export default function ConnectionSettings({ session, onExpired, onSaved, active
     setLoading(true); setError(''); setMessage('')
     api.connections(request.signal).then(data => {
       if (!request.signal.aborted) {
-        setSettings(data); setValues(data.values); clearPasswords(); setNeedsReload(false)
+        setSettings(data); setValues(data.values); clearPasswords(); setNeedsReload(false); setAutoFields([]); savedDiscovery.current = undefined
       }
     }).catch(e => { if (!request.signal.aborted) failed(e) })
       .finally(() => { if (!request.signal.aborted) setLoading(false) })
     return () => request.abort()
   }, [attempt, session.csrf_token, failed]) // No polling: never replace an unsaved draft in the background.
 
+  useEffect(() => {
+    if (!discovered || discovered === savedDiscovery.current || !settings || !values || busy || loading || needsReload) return
+    // Addresses are derived independently of the account draft. A user can type
+    // their login while discovery finishes; never replace those entered values
+    // or apply a result to an edited router/camera selector.
+    if (values.router_url !== settings.values.router_url ||
+        (values.camera_ipv4 !== settings.values.camera_ipv4 && !autoFields.includes('camera_ipv4'))) return
+    const videoWorking = checks?.some(c => c.id === 'video' && c.status === 'ok')
+    const routerHost = (() => { try { return new URL(settings.values.router_url).hostname } catch { return '' } })()
+    const transportHost = settings.router_transport?.hostname || routerHost
+    try { if (![routerHost, transportHost].includes(new URL(discovered.rtsp_url).hostname)) return } catch { return }
+    if (values.camera_ipv4 && values.camera_ipv4 !== discovered.camera_ipv4) return
+    const next = { ...values }
+    const filled: string[] = []
+    for (const field of ['rtsp_url', 'onvif_url', 'onvif_events_origin'] as const) {
+      const current = values[field]
+      let currentHost = ''
+      try { currentHost = new URL(current).hostname } catch { /* Missing address. */ }
+      if (current && ![routerHost, transportHost].includes(currentHost)) continue
+      if (field === 'rtsp_url' && current && videoWorking) continue
+      const candidate = field === 'onvif_events_origin' && !discovered.onvif_url ? '' : discovered[field]
+      let detected = currentHost === transportHost ? endpointHost(candidate, routerHost, transportHost)
+        : endpointHost(candidate, transportHost, routerHost)
+      // Keep the user's selected stream quality when only the mapped port changed.
+      if (field === 'rtsp_url' && current) {
+        try { const old = new URL(current); if (!['/stream1', '/stream2'].includes(old.pathname)) continue; const url = new URL(detected); url.pathname = old.pathname; detected = url.href } catch { /* Server-validated discovery remains authoritative. */ }
+      }
+      if (current !== detected) { next[field] = detected; filled.push(field) }
+    }
+    if (!values.camera_ipv4 && discovered.camera_ipv4) { next.camera_ipv4 = discovered.camera_ipv4; filled.push('camera_ipv4') }
+    if (filled.length) {
+      setValues(next)
+      setAutoFields((['rtsp_url', 'onvif_url', 'onvif_events_origin', 'camera_ipv4'] as const).filter(field => next[field] !== settings.values[field]))
+    }
+  }, [discovered, settings, values, busy, loading, needsReload, checks, autoFields])
+
+
   function update<K extends keyof ConnectionValues>(key: K, value: ConnectionValues[K]) {
-    setValues(previous => previous && { ...previous, [key]: value })
+    setValues(previous => {
+      if (!previous) return previous
+      const next = { ...previous, [key]: value }
+      if (key === 'router_url' && settings && routerFirewallUrl(String(value))) {
+        // Changing the one shared router address must move its derived camera
+        // endpoints too. Saving still requires explicit router/camera passwords.
+        try {
+          const oldHost = new URL(settings.values.router_url).hostname
+          const newHost = new URL(String(value)).hostname
+          for (const field of ['rtsp_url', 'onvif_url', 'onvif_events_origin'] as const) {
+            let managed = autoFields.includes(field)
+            try { managed ||= new URL(settings.values[field]).hostname === oldHost } catch { /* Not configured. */ }
+            if (managed && previous[field]) next[field] = endpointHost(previous[field], new URL(previous[field]).hostname, newHost)
+          }
+        } catch { /* A missing router identity is not authority to redirect a direct camera. */ }
+      }
+      return next
+    })
+    setAutoFields(previous => previous.filter(field => field !== key))
     if (key === 'camera_mode' && value === 'live') setClearCamera(false)
     setError(''); setMessage('')
   }
@@ -96,7 +166,7 @@ export default function ConnectionSettings({ session, onExpired, onSaved, active
     const invalidEndpoint = endpointError(values)
     const routerChanged = origin(values.router_url) !== origin(settings.values.router_url)
     const cameraChanged = (['rtsp_url', 'onvif_url', 'onvif_events_origin'] as const)
-      .some(key => origin(values[key]) !== origin(settings.values[key]))
+      .some(key => values[key] && origin(values[key]) !== origin(settings.values[key]))
     if (invalidEndpoint) { setError(invalidEndpoint); return }
     if (routerChanged && settings.router_password_set && !routerPassword && !clearRouter) {
       setError('Router destination changed. Re-enter the router password, even if unchanged, or explicitly clear it for a passwordless router.'); return
@@ -115,8 +185,10 @@ export default function ConnectionSettings({ session, onExpired, onSaved, active
     try {
       const data = await api.setConnections(payload, session.csrf_token, settings.revision, request.signal)
       if (!request.signal.aborted) {
-        setSettings(data); setValues(data.values)
-        setMessage('Connections saved. Router URL, password and camera IPv4 firewall target apply immediately. Camera account and stream settings require API + media recreation to become active.')
+        // Retained pre-save diagnostics must not revert freshly saved addresses.
+        savedDiscovery.current = discovered
+        setSettings(data); setValues(data.values); setAutoFields([])
+        setMessage(data.restart_required ? 'Connections saved. Camera changes need to be applied on the server before video can use them. See the notice above.' : 'Connections saved. Connection checks are running automatically.')
         callbacks.current.onSaved()
       }
     } catch (e) {
@@ -128,48 +200,74 @@ export default function ConnectionSettings({ session, onExpired, onSaved, active
   const dirty = values && (JSON.stringify(values) !== JSON.stringify(settings?.values) || routerPassword !== '' || cameraPassword !== '' || clearRouter || clearCamera)
   const disabled = busy || loading || needsReload
   const firewallUrl = !loading && !needsReload ? routerFirewallUrl(settings?.router_transport?.router_url ?? settings?.values.router_url) : undefined
+  const reauthorizeCamera = autoFields.length > 0 && settings?.camera_password_set && !cameraPassword && values &&
+    (['rtsp_url', 'onvif_url', 'onvif_events_origin'] as const).some(key => values[key] && origin(values[key]) !== origin(settings.values[key]))
+  const problem = (field: string) => (field === 'camera_password' && reauthorizeCamera) || checks?.find(check => check.status === 'error' && check.fields.includes(field))
+  const fieldLabels: Record<string, string> = { camera_mode: 'Camera mode', camera_username: 'Camera username', camera_password: 'Camera password', rtsp_url: 'RTSP URL', onvif_url: 'ONVIF URL', onvif_events_origin: 'ONVIF events origin', router_url: 'Router URL', router_password: 'Router password', camera_ipv4: 'Camera IPv4' }
+  const fieldProps = (field: string) => ({ id: `connection-${field}`, 'aria-label': fieldLabels[field], 'data-detected': autoFields.includes(field) || undefined, 'aria-invalid': problem(field) && !autoFields.includes(field) ? true : undefined, 'aria-describedby': problem(field) || autoFields.includes(field) ? `help-${field}` : undefined })
+  const hint = (field: string, tooltip = false) => {
+    const detected = autoFields.includes(field)
+    if (!detected && !problem(field)) return null
+    return <small id={`help-${field}`} role={tooltip ? 'tooltip' : undefined} className={`${detected ? 'detected-hint' : 'field-hint'}${tooltip ? ' field-tooltip' : ''}`}>
+      {detected ? 'Detected automatically · save to use.' : field === 'camera_password' && reauthorizeCamera ? 'Re-enter the local camera password to authorize the detected address.' : field === 'router_password' ? 'Enter the router administrator password to detect camera addresses automatically.' : field === 'camera_password' ? 'Check the local camera password.' : 'Needs attention · check this value.'}
+    </small>
+  }
+  const routerFieldProps = {
+    onMouseEnter: () => setRouterHintDismissed(false),
+    onFocusCapture: () => setRouterHintDismissed(false),
+  }
+  const routerNeedsAttention = ['router_url', 'router_password', 'camera_ipv4'].some(field => problem(field))
+  const advancedNeedsAttention = ['rtsp_url', 'onvif_url', 'onvif_events_origin'].some(field => problem(field))
+  const policyHost = (() => { try { return new URL(settings?.values.router_url ?? '').hostname } catch { return '' } })()
+  const effectiveEndpoint = (value: string) => endpointHost(value, policyHost, settings?.router_transport?.hostname ?? policyHost)
   return <section className="card connection-settings" aria-labelledby="connections-title">
-    <div className="card-heading"><h2 id="connections-title">Camera &amp; router connections</h2></div>
-    <p className="muted">Deployment and security environment settings remain outside this UI: console authentication, trusted origins, network exposure and private storage paths are server-managed.</p>
+    <div className="card-heading"><h2 id="connections-title">Camera connection</h2></div>
     {loading && <p role="status">Loading connection settings…</p>}
-    {settings?.router_transport && <RouterNetworkStatus session={session} onExpired={onExpired} />}
-    {settings && <div className="connection-state">
-      <p className="fine">Saved configuration revision: {settings.revision}. Editable fields change the saved configuration, not the active camera runtime. With automatic routing enabled, the read-only Router URL shows the hostname transport instead.</p>
-      <p className="fine">Active camera mode: {activeMode ? activeMode === 'live' ? 'Live (server reported)' : 'Demo (server reported)' : 'Not reported'}. Active camera endpoints and account are not reported here.</p>
-      {firewallUrl && <p><a href={firewallUrl} target="_blank" rel="noopener noreferrer">Open router firewall</a><span className="fine"> · Opens the configured router transport in a new tab. Your browser needs LAN/VPN access; router login may be required. Changes there can make the console’s saved policy out of date.</span></p>}
-      {settings.restart_required ? <div role="status" className="info-message"><strong>Camera restart required · Saved is not active.</strong><p>Stop recording before recreating both API and media services to apply the saved camera account, endpoints, mode, audio and event origin. Reconnect this console after recreation. Run on the deployment host:</p><code>{settings.router_transport ? 'make camera-apply' : 'docker compose up -d --force-recreate api media'}</code></div>
-        : <p className="fine">No camera restart pending according to the server.</p>}
-    </div>}
+    {settings?.restart_required && (!checks || checks.some(c => c.id === 'configuration' && c.status === 'waiting')) && <div role="status" className="info-message"><strong>Camera services are not ready for the saved settings.</strong><p>Checks retry automatically. If this notice persists after saving, an administrator needs to apply the settings on the server. Stop recordings before running:</p><code>make camera-apply</code><p className="fine">This restarts the camera services and interrupts video briefly. Reconnect this console afterward. The browser cannot safely restart server services.</p></div>}
     {values && <form onSubmit={save} aria-label="Camera & router connections" autoComplete="off">
+      <details className="advanced-settings" open={routerNeedsAttention || undefined}><summary>Router & automatic discovery</summary>
+        {settings?.router_transport && <RouterNetworkStatus session={session} onExpired={onExpired} />}
+        <fieldset disabled={disabled}>
+          <legend>Router · applies immediately</legend>
+          <div className="settings-fields router-fields" data-tooltip-dismissed={routerHintDismissed || undefined} onKeyDown={e => { if (e.key === 'Escape') setRouterHintDismissed(true) }}>
+            <label {...routerFieldProps}>Router URL<input {...fieldProps('router_url')} type="text" inputMode="url" placeholder="http://esp32-nat-router.local" value={settings?.router_transport?.router_url ?? values.router_url} disabled={Boolean(settings?.router_transport)} aria-describedby={`router-routing-help${problem('router_url') || autoFields.includes('router_url') ? ' help-router_url' : ''}`} onChange={e => update('router_url', e.target.value)} autoCapitalize="none" spellCheck={false} />{hint('router_url', true)}</label>
+            <label {...routerFieldProps}>Router password<input {...fieldProps('router_password')} type="password" autoComplete="new-password" value={routerPassword} disabled={clearRouter} onChange={e => { setRouterPassword(e.target.value); setMessage('') }} aria-describedby={`router-password-help${problem('router_password') ? ' help-router_password' : ''}`} />{hint('router_password', true)}</label>
+            <label {...routerFieldProps}>Camera IPv4<input {...fieldProps('camera_ipv4')} type="text" inputMode="decimal" value={values.camera_ipv4} onChange={e => update('camera_ipv4', e.target.value)} autoComplete="off" />{hint('camera_ipv4', true)}</label>
+          </div>
+          <p id="router-routing-help" className="fine">{settings?.router_transport ? 'Router address updates automatically using the trusted host watcher.' : 'Automatic router routing is not enabled. The saved address is used directly.'}</p>
+          <p id="router-password-help" className="fine">Router password: {settings?.router_password_set ? 'Saved on server' : 'Not set'}. Blank keeps the saved password.</p>
+          {problem('router_password') && <button type="submit" className="primary" disabled={disabled || !routerPassword}>{busy ? 'Checking router…' : 'Save password & detect camera'}</button>}
+          <label className="connection-check"><input type="checkbox" checked={clearRouter} onChange={e => { setClearRouter(e.target.checked); setRouterPassword(''); setMessage('') }} />Clear saved router password (passwordless router)</label>
+          <p className="fine">Camera IPv4 is only the firewall target, not the video address. Changing it does not change RTSP. Internet access is not required for local video.</p>
+          {firewallUrl && <p><a href={firewallUrl} target="_blank" rel="noopener noreferrer">Open router firewall</a></p>}
+        </fieldset>
+        <details><summary>Host setup & routing details</summary>
+          {settings?.router_transport ? <><p className="fine">Saved firewall restoration identity</p><code>{settings.values.router_url}</code><p className="fine">It is not the current transport address. Existing firewall restoration plans retain this identity.</p></> : <><p className="fine">An administrator can enable automatic address updates once on the Linux deployment host, on a trusted LAN:</p><code>make camera-monitor-enable MONITOR_ARGS=--trust-mdns</code><p className="fine">Requires native mDNS and a systemd user manager. Do not enable on an untrusted network.</p></>}
+        </details>
+      </details>
+      {autoFields.length > 0 && <p className="info-message" role="status">Camera addresses detected automatically. {reauthorizeCamera ? 'Enter your camera password once to authorize the updated connection, then save.' : 'Save connections to use them.'}</p>}
       <fieldset disabled={disabled}>
-        <legend>Router · applies immediately</legend>
+        <legend>Camera account</legend>
+        <p className="fine">Use the local Camera Account from the Tapo app, not your Tapo cloud login. Leave a saved password blank to keep it.</p>
         <div className="settings-fields">
-          <label>Router URL<input type="text" inputMode="url" placeholder="http://esp32-nat-router.local" value={settings?.router_transport?.router_url ?? values.router_url} disabled={Boolean(settings?.router_transport)} aria-describedby="router-routing-help" onChange={e => update('router_url', e.target.value)} autoCapitalize="none" spellCheck={false} /></label>
-          <label>Router password<input type="password" autoComplete="new-password" value={routerPassword} disabled={clearRouter} onChange={e => { setRouterPassword(e.target.value); setMessage('') }} aria-describedby="router-password-help" /></label>
-          <label>Camera IPv4<input type="text" inputMode="decimal" value={values.camera_ipv4} onChange={e => update('camera_ipv4', e.target.value)} autoComplete="off" /></label>
+          <label>Camera mode<select {...fieldProps('camera_mode')} value={values.camera_mode} onChange={e => update('camera_mode', e.target.value as 'demo' | 'live')}><option value="demo">Demo · no camera</option><option value="live">Live camera</option></select>{hint('camera_mode')}</label>
+          <label>Camera username<input {...fieldProps('camera_username')} type="text" value={values.camera_username} onChange={e => update('camera_username', e.target.value)} autoComplete="off" autoCapitalize="none" spellCheck={false} />{hint('camera_username')}</label>
+          <label>Camera password<input {...fieldProps('camera_password')} type="password" autoComplete="new-password" value={cameraPassword} disabled={clearCamera} onChange={e => { setCameraPassword(e.target.value); setMessage('') }} aria-describedby={problem('camera_password') ? 'camera-password-help help-camera_password' : 'camera-password-help'} />{hint('camera_password')}</label>
         </div>
-        {settings?.router_transport ? <div id="router-routing-help" className="fine"><p>Automatic router transport: <code>{settings.router_transport.router_url}</code>. The discovery panel above reports the current IP and whether this transport is ready. This name routes camera and firewall traffic; it is not proof of connectivity.</p><details><summary>Saved firewall restoration identity</summary><p><code>{settings.values.router_url}</code> is retained only as the saved policy identity so existing firewall locks, snapshots and restoration plans remain valid. It is not the current transport address. Matching saved camera endpoints use the hostname transport at runtime.</p></details></div>
-          : <div id="router-routing-help" className="info-message"><p>Automatic router routing is not enabled. The Router URL above is the saved literal destination, not an address detected from mDNS. If it is outdated, do not assume camera or firewall connectivity.</p><p>After deploying this version, enable monitoring once on the Linux Docker host for the trusted esp32-nat-router.local name:</p><code>make camera-monitor-enable MONITOR_ARGS=--trust-mdns</code><p>The host needs native mDNS and a systemd user manager; boot/logout monitoring also needs administrator-approved lingering. This browser cannot enable host-side routing.</p></div>}
-        <p id="router-password-help" className="fine">Router password: {settings?.router_password_set ? 'Saved on server' : 'Not set'}. Blank preserves the saved password; passwords are never fetched or displayed.</p>
-        <label className="connection-check"><input type="checkbox" checked={clearRouter} onChange={e => { setClearRouter(e.target.checked); setRouterPassword(''); setMessage('') }} />Clear saved router password (passwordless router)</label>
-        <p className="fine">Camera IPv4 is the router firewall target: it applies immediately, not to the camera account, and does not change stream endpoints. Use reserved LAN IP addresses or enable the host watcher; Docker may not resolve .local names on its own. The hostname placeholder is not proof of detection. Console controls use the server; the firewall link opens the router directly only when selected.</p>
+        <p id="camera-password-help" className="fine">Camera password: {settings?.camera_password_set ? 'Saved on server. Blank keeps it.' : 'Not set · enter your local camera password.'}</p>
+        <p className="fine">Video, movement and event addresses are detected from the router automatically. They share the router address; no separate IP or URI entry is needed.</p>
+        <details className="advanced-settings" open={advancedNeedsAttention || undefined}><summary>Connection details & audio</summary>
+          <dl className="diagnostics">
+            {(['rtsp_url', 'onvif_url', 'onvif_events_origin'] as const).map(field => <div key={field}>
+              <dt>{fieldLabels[field]}</dt><dd><code {...fieldProps(field)} tabIndex={-1}>{effectiveEndpoint(values[field]) || 'Not detected'}</code>{hint(field)}</dd>
+            </div>)}
+          </dl>
+          <label className="connection-check"><input type="checkbox" checked={values.transcode_audio} onChange={e => update('transcode_audio', e.target.checked)} />Transcode camera audio</label>
+          {values.camera_mode === 'demo' && <label className="connection-check"><input type="checkbox" checked={clearCamera} onChange={e => { setClearCamera(e.target.checked); setCameraPassword(''); setMessage('') }} />Clear saved camera password (demo only)</label>}
+          <p className="fine">ONVIF controls movement and events; it is not required for live video. Saving a password here does not change it on the camera.</p>
+        </details>
       </fieldset>
-      <fieldset disabled={disabled}>
-        <legend>Camera · saved now, requires API + media recreation</legend>
-        <p className="fine">These are the console’s credentials for an existing local camera account. Saving does NOT change the camera account password or the Tapo-cloud password. Camera account, endpoints, mode, audio and event origin changes only apply after recreating both services. Stop recording before recreation and reconnect this console afterward.</p>
-        <div className="settings-fields">
-          <label>Saved camera mode<select value={values.camera_mode} onChange={e => update('camera_mode', e.target.value as 'demo' | 'live')}><option value="demo">Demo</option><option value="live">Live</option></select></label>
-          <label>RTSP URL<input type="text" inputMode="url" value={values.rtsp_url} onChange={e => update('rtsp_url', e.target.value)} autoCapitalize="none" spellCheck={false} /></label>
-          <label>ONVIF URL<input type="text" inputMode="url" value={values.onvif_url} onChange={e => update('onvif_url', e.target.value)} autoCapitalize="none" spellCheck={false} /></label>
-          <label>ONVIF events origin<input type="text" inputMode="url" value={values.onvif_events_origin} onChange={e => update('onvif_events_origin', e.target.value)} autoCapitalize="none" spellCheck={false} /></label>
-          <label>Camera username<input type="text" value={values.camera_username} onChange={e => update('camera_username', e.target.value)} autoComplete="off" autoCapitalize="none" spellCheck={false} /></label>
-          <label>Camera password<input type="password" autoComplete="new-password" value={cameraPassword} disabled={clearCamera} onChange={e => { setCameraPassword(e.target.value); setMessage('') }} aria-describedby="camera-password-help" /></label>
-        </div>
-        <p id="camera-password-help" className="fine">Camera password: {settings?.camera_password_set ? 'Saved on server' : 'Not set'}. Blank preserves the saved password; enter a password only to replace it.</p>
-        {values.camera_mode === 'demo' && <label className="connection-check"><input type="checkbox" checked={clearCamera} onChange={e => { setClearCamera(e.target.checked); setCameraPassword(''); setMessage('') }} />Clear saved camera password (demo only)</label>}
-        <label className="connection-check"><input type="checkbox" checked={values.transcode_audio} onChange={e => update('transcode_audio', e.target.checked)} />Transcode camera audio</label>
-      </fieldset>
-      <p className="fine">Changing destination origins (scheme, host or port, including the event port) requires re-entering the relevant password if one is saved, even if unchanged, so an existing secret is not forwarded to a new host. Explicit clearing is allowed for passwordless routers and demo cameras only. Block camera Internet access and verify the old firewall is blocked before changing destinations. Never put credentials in URLs.</p>
+      <details className="advanced-settings"><summary>How saved settings work</summary><p className="fine">Active camera mode: {activeMode === 'live' ? 'Live (server reported)' : activeMode === 'demo' ? 'Demo (server reported)' : 'Not reported'}. Camera changes require a server restart; router changes apply immediately. Passwords are never displayed. Changing the host, scheme or port requires re-entering the password so saved credentials are not sent to a new destination. Block camera Internet access and verify the old firewall is blocked before changing destinations. Console login and private storage paths are server-managed.</p></details>
       <button type="submit" className="primary" disabled={disabled || !dirty}>{busy ? 'Saving connections…' : 'Save connections'}</button>
       {message && <p role="status" className="info-message">{message}</p>}
     </form>}

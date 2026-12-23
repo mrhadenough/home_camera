@@ -9,6 +9,7 @@ import { RecordingStorage } from './ManualRecording'
 import EventHistory, { subscriptionLabel } from './EventHistory'
 import FeatureSettings from './FeatureSettings'
 import ConnectionSettings from './ConnectionSettings'
+import SetupChecklist from './SetupChecklist'
 
 type Page = 'Live' | 'History' | 'Settings'
 
@@ -122,6 +123,21 @@ function Console({ session, onSignOut, onExpired }: { session: Session; onSignOu
   }, [camera.data, camera.loading, camera.error, camera.retryable, camera.retry])
   const recordings = useResource(api.recordings, onExpired, session.auth_disabled)
   const events = useResource(api.events, onExpired, session.auth_disabled)
+  const connectionStatus = useResource(api.connectionStatus, onExpired, session.auth_disabled)
+  useEffect(() => {
+    if (connectionStatus.loading || (connectionStatus.error && !connectionStatus.retryable)) return
+    const refresh = () => { if (!document.hidden && navigator.onLine !== false) connectionStatus.retry() }
+    const timer = setTimeout(refresh, 15000)
+    document.addEventListener('visibilitychange', refresh)
+    window.addEventListener('online', refresh)
+    return () => { clearTimeout(timer); document.removeEventListener('visibilitychange', refresh); window.removeEventListener('online', refresh) }
+  }, [connectionStatus.data, connectionStatus.loading, connectionStatus.error, connectionStatus.retryable, connectionStatus.retry])
+  const needsAttention = camera.data?.mode === 'demo' || !!connectionStatus.error || connectionStatus.data?.checks.some(c => c.status === 'error' || c.status === 'waiting' || c.status === 'unknown')
+  const cameraProblem = connectionStatus.data?.checks.find(c => c.status === 'error')
+  const liveDiagnostics = <div className="viewer-diagnostics">
+    {camera.error ? <><span role="alert" title={camera.error}>Camera unavailable: {camera.error}</span><button onClick={camera.retry}>Retry camera</button></>
+      : <button className="text-button" title={cameraProblem?.detail ?? 'Open camera connection checklist'} onClick={() => navigate('Settings')}>{cameraProblem ? cameraProblem.title : connectionStatus.loading || camera.loading ? 'Checking connection…' : needsAttention ? 'Check settings' : 'Connection checks'}</button>}
+  </div>
   const system = useResource(api.system, onExpired)
   const health = useResource(api.health, onExpired)
   const resources = [['Camera', camera], ['Recordings', recordings], ['Events', events], ['System', system], ['API health', health]] as const
@@ -138,18 +154,21 @@ function Console({ session, onSignOut, onExpired }: { session: Session; onSignOu
   }
   const diagnostic = (value: string) => system.data ? value : system.loading ? 'Loading…' : 'Unavailable'
   return <div className={`app-shell page-${page.toLowerCase()}`}><a className="skip-link" href="#main">Skip to content</a>
-    <header className="app-header"><Brand /><nav aria-label="Main navigation">{(['Live', 'History', 'Settings'] as Page[]).map(item => <button key={item} aria-label={item} title={item} aria-current={page === item ? 'page' : undefined} onClick={() => navigate(item)}><Icon name={item} size={18} /><span>{item}</span></button>)}</nav><button className="text-button" onClick={logout} disabled={logoutBusy}>{logoutBusy ? 'Ending session…' : session.auth_disabled ? 'End session' : 'Sign out'}</button></header>
+    <header className="app-header"><Brand /><nav aria-label="Main navigation">{(['Live', 'History', 'Settings'] as Page[]).map(item => <button key={item} aria-label={item} aria-describedby={item === 'Settings' && needsAttention ? 'settings-attention' : undefined} title={item} aria-current={page === item ? 'page' : undefined} onClick={() => navigate(item)}><Icon name={item} size={18} /><span>{item}</span>{item === 'Settings' && needsAttention && <span id="settings-attention" className="settings-badge" role="img" aria-label="Settings need attention">!</span>}</button>)}</nav><button className="text-button" onClick={logout} disabled={logoutBusy}>{logoutBusy ? 'Ending session…' : session.auth_disabled ? 'End session' : 'Sign out'}</button></header>
     <div className="main-shell">
-      <main id="main" className="content"><div className="page-heading"><div><h1 tabIndex={-1} ref={heading}>{page === 'Live' ? 'Live view' : page === 'History' ? 'History' : 'Settings & diagnostics'}</h1><p className="muted">{page === 'Live' ? 'Watch and control your camera.' : page === 'History' ? 'Recordings and motion events.' : 'Camera connections, features, recording limits and network access.'}</p></div><span className="status-chip">{camera.data ? camera.data.connection.replaceAll('_', ' ') : 'Camera status unavailable'}</span></div>
+      <main id="main" className="content"><div className={page === 'Live' ? 'sr-only' : 'page-heading'}><div><h1 tabIndex={-1} ref={heading}>{page === 'Live' ? 'Camera' : page === 'History' ? 'History' : 'Settings'}</h1>{page !== 'Live' && <p className="muted">{page === 'History' ? 'Recordings and motion events.' : 'Connection checks run automatically.'}</p>}</div></div>
         {session.auth_disabled && <div role="alert" className="error-message auth-warning"><details><summary><strong>Console login is disabled.</strong> Network access grants camera & firewall control.</summary><p>Anyone who can reach this console can view/control the camera and change firewall rules. Restrict access to your trusted local/Tailscale network.</p></details></div>}
-        {camera.data?.mode !== 'live' && <DemoNotice camera={camera.data} />}
         {logoutError && <p role="alert" className="error-message">Sign out failed: {logoutError} You are still signed in.</p>}
-        {resources.filter(([, r]) => r.error).map(([name, r]) => <div role="alert" className="resource-error" key={name}><div><strong>{name} unavailable</strong><p>{r.error}</p></div><button onClick={r.retry}>Retry {name.toLowerCase()}</button></div>)}
-        {resources.some(([, r]) => r.loading) && <p role="status" className="fine">Loading server diagnostics…</p>}
-        {page === 'Live' && <LiveCamera camera={camera.data} session={session} onExpired={onExpired} onRefresh={camera.retry} refreshing={camera.loading} />}
+        {page !== 'Live' && resources.filter(([, r]) => r.error).map(([name, r]) => <div role="alert" className="resource-error" key={name}><div><strong>{name} unavailable</strong><p>{r.error}</p></div><button onClick={r.retry}>Retry {name.toLowerCase()}</button></div>)}
+        {page === 'Live' && <LiveCamera camera={camera.data} session={session} onExpired={onExpired} onRefresh={camera.retry} refreshing={camera.loading} diagnostics={liveDiagnostics} onSettings={() => navigate('Settings')} />}
         {page === 'History' && <div className="history-grid"><RecordingHistory data={recordings.data} loading={recordings.loading} error={recordings.error} onRefresh={recordings.retry} session={session} onExpired={onExpired} />
           <EventHistory data={events.data} loading={events.loading} onRefresh={events.retry} /></div>}
-        {page === 'Settings' && <><ConnectionSettings session={session} onExpired={onExpired} activeMode={camera.data?.mode} onSaved={() => { camera.retry(); events.retry(); system.retry(); setSettingsRevision(n => n + 1) }} /><FeatureSettings session={session} onExpired={onExpired} onSaved={() => { camera.retry(); events.retry(); system.retry(); setSettingsRevision(n => n + 1) }} /><div className="settings-grid"><CameraInternet key={settingsRevision} session={session} onExpired={onExpired} /><RecordingStorage key={settingsRevision} session={session} onExpired={onExpired} /></div><details className="advanced-settings"><summary>Advanced diagnostics</summary><div className="settings-grid"><Card title="Camera identity" subtitle="UNVERIFIED"><Diagnostics rows={[
+        {page === 'Settings' && <>
+          <SetupChecklist {...connectionStatus} onRefresh={connectionStatus.retry} system={system.data} events={events.data} />
+          <ConnectionSettings session={session} onExpired={onExpired} activeMode={camera.data?.mode} checks={connectionStatus.data?.checks} discovered={connectionStatus.data?.discovered} onSaved={() => { camera.retry(); connectionStatus.retry(); events.retry(); system.retry(); setSettingsRevision(n => n + 1) }} />
+          <FeatureSettings session={session} onExpired={onExpired} onSaved={() => { camera.retry(); connectionStatus.retry(); events.retry(); system.retry(); setSettingsRevision(n => n + 1) }} />
+          <details className="advanced-settings"><summary>Network access & recording storage (optional for video)</summary><div className="settings-grid"><CameraInternet key={settingsRevision} session={session} onExpired={onExpired} /><RecordingStorage key={settingsRevision} session={session} onExpired={onExpired} /></div></details>
+          <details className="advanced-settings"><summary>Advanced diagnostics</summary><div className="settings-grid"><Card title="Camera identity" subtitle="UNVERIFIED"><Diagnostics rows={[
           ['Display name', camera.data?.name ?? 'Unavailable'], ['Model', camera.data?.model ?? 'Unverified'], ['Hardware version', camera.data?.hardware_version ?? 'Unverified'], ['Firmware', camera.data?.firmware ?? 'Unverified'], ['Hardware verified', 'No'], ['Connection', camera.data?.connection.replaceAll('_', ' ') ?? 'Unavailable'],
         ]} /><p className="fine">The display name is not proof of device identity. Firmware and hardware details require real-device verification.</p></Card><Card title="System & storage"><Diagnostics rows={[
           ['Mode', diagnostic(system.data?.mode === 'live' ? 'Live' : 'Demo')], ['Camera configured', diagnostic(system.data?.camera_configured ? 'Yes' : 'No')], ['Recording armed', diagnostic(system.data?.recording_armed ? 'Yes · motion clips armed · server reported' : 'No · motion clips not armed')], ['Storage', diagnostic(system.data?.storage.configured ? 'Configured · server reported' : 'Not configured')], ['Server version', system.data?.version ?? 'Unavailable'], ['API health', health.data ? health.data.mode === 'demo' ? 'OK · demo API only' : 'OK · live API' : health.loading ? 'Checking…' : 'Unavailable'],

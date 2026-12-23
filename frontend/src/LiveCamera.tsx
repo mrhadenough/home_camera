@@ -28,7 +28,7 @@ type Media = {
   snapshot: () => void; toggleMute: () => void; setZoom: (zoom: Zoom) => void; details: ReactNode
 }
 
-function StreamViewer({ name, configured, onExpired, children }: { name: string; configured: boolean; onExpired: () => void; children: (media?: Media) => ReactNode }) {
+function StreamViewer({ name, configured, onExpired, children, diagnostics, onSettings }: { name: string; configured: boolean; onExpired: () => void; children: (media?: Media) => ReactNode; diagnostics?: ReactNode; onSettings?: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const [attempt, setAttempt] = useState(0)
   const [state, setState] = useState<StreamState>('connecting')
@@ -172,11 +172,11 @@ function StreamViewer({ name, configured, onExpired, children }: { name: string;
   }
   return <>
     {configured ? <section className="viewer" aria-label="Camera video">
-      <div className="viewer-top"><span>{name}</span><span className="status-chip" role="status">{stateLabels[state]}</span></div>
+      <div className="viewer-top"><span className="viewer-name">{name}</span>{diagnostics}<span className="status-chip" role="status">{stateLabels[state]}</span></div>
       <div className="video-clip"><video ref={videoRef} className={`live-video zoom-${zoom.replace('.', '-')}`} autoPlay muted={muted} playsInline aria-label="Configured camera stream" /></div>
     </section> : <section className="viewer" aria-label="Offline video placeholder">
-      <div className="viewer-top"><span>{name}</span><span className="status-chip">No stream</span></div>
-      <div className="viewer-empty"><h2>No video source configured</h2><p>This is an offline placeholder, not a live feed.<br />No camera or simulated footage is being displayed.</p><span className="outline-badge">HARDWARE NOT VERIFIED</span></div>
+      <div className="viewer-top"><span className="viewer-name">{name}</span>{diagnostics}<span className="status-chip">No stream</span></div>
+      <div className="viewer-empty"><h2>Camera not connected</h2><p>No live feed yet. Open Settings to see what needs attention.</p>{onSettings && <button onClick={onSettings}>Set up camera</button>}</div>
     </section>}
     {children(configured ? { state, audio, muted, zoom, snapshotError, snapshot, toggleMute, setZoom, details: <div className="stream-status"><p>{explanations[state]}</p>
       <div className="internet-actions"><button onClick={() => setAttempt(n => n + 1)} disabled={state === 'expired' || state === 'denied' || state === 'unsupported'}>Reconnect video</button>
@@ -273,7 +273,7 @@ function ControlPanel({ id, title, open, onClose, children }: { id: PanelId; tit
   </section>
 }
 
-type LiveProps = { camera?: Camera; session: Session; onExpired: () => void; onRefresh: () => void; refreshing?: boolean }
+type LiveProps = { camera?: Camera; session: Session; onExpired: () => void; onRefresh: () => void; refreshing?: boolean; diagnostics?: ReactNode; onSettings?: () => void }
 
 function ControlDeck({ camera, session, onExpired, onRefresh, refreshing, media }: LiveProps & { media?: Media }) {
   const [panel, setPanel] = useState<PanelId | null>(null)
@@ -341,7 +341,7 @@ export default function LiveCamera(props: LiveProps) {
   if (camera) playback.current = { name: camera.name, configured: camera.mode === 'live' }
   return <div className="live-workspace">
     {/* Keep the deck and PTZ safety state mounted through camera refresh failures. */}
-    <StreamViewer name={playback.current.name} configured={playback.current.configured} onExpired={onExpired}>
+    <StreamViewer name={playback.current.name} configured={playback.current.configured} onExpired={onExpired} diagnostics={props.diagnostics} onSettings={props.onSettings}>
       {media => <ControlDeck {...props} media={media} />}
     </StreamViewer>
   </div>

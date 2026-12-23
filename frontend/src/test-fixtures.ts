@@ -43,11 +43,19 @@ export const connectionSettings: ConnectionSettings = {
   router_password_set: false, camera_password_set: false, revision: 0, restart_required: false,
 }
 
+export const connectionStatus = { checks: [
+  { id: 'configuration', status: 'ok', title: 'Camera setup', detail: 'Camera settings are active.', fields: [] },
+  { id: 'discovery', status: 'ok', title: 'Camera reachable', detail: 'Configured video endpoint responded.', fields: [] },
+  { id: 'credentials', status: 'ok', title: 'Camera account', detail: 'Camera accepted the configured account.', fields: [] },
+  { id: 'video', status: 'ok', title: 'Video stream', detail: 'The server received video. Browser playback is checked separately.', fields: [] },
+  { id: 'control', status: 'optional', title: 'Pan & tilt', detail: 'Optional for video.', fields: [] },
+] }
 export const responses: Record<string, unknown> = {
   '/api/session': session,
   '/api/login': session,
   '/api/settings': featureSettings,
   '/api/settings/connections': connectionSettings,
+  '/api/settings/connection-status': connectionStatus,
   '/api/camera': camera,
   '/api/camera-internet': { configured: false, access: 'unknown', mode: 'not_configured', restore_at: null, message: 'Firewall not configured.' },
   '/api/recording': disabledRecordingStatus,
