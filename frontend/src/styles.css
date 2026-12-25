@@ -154,7 +154,70 @@ svg { flex-shrink: 0; }
 .motion-recording input { flex-shrink: 0; width: 22px; height: 22px; margin: 0; }
 .motion-log summary { cursor: pointer; }
 .motion-log > .fine, .motion-log > ul { margin: 12px 0 0; }
-.recording-playback video { display: block; width: 100%; margin-block: 16px; background: #000; }
+/* History uses the whole window so the gallery can show as many clips as fit. */
+.page-history .app-header, .page-history .content { max-width: none; }
+.settings-stack.history-stack { max-width: none; }
+.history-stack > :not(.recording-history) { max-width: 640px; }
+.recording-history .recording-filters { margin-top: 12px; }
+.recording-gallery { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 16px; }
+.recording-tile { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--line); border-radius: 8px; background: #141416; overflow: hidden; scroll-margin: 12px; }
+.recording-tile.open { grid-column: 1 / -1; }
+.recording-thumb { position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 16 / 9; min-height: 0; padding: 0; border: 0; border-radius: 0; background: #09090a; overflow: hidden; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+.recording-thumb:not(:disabled):hover { background: #09090a; }
+.recording-thumb:focus-visible { outline-offset: -3px; }
+.thumb-frame, .thumb-frame video { position: absolute; inset: 0; width: 100%; height: 100%; }
+.thumb-frame video { display: block; object-fit: cover; pointer-events: none; transition: transform .2s ease; }
+.thumb-play { position: relative; display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%; background: #000a; color: #fff; padding-left: 3px; opacity: .85; transition: opacity .2s ease; }
+.recording-thumb:active .thumb-play { opacity: 1; transform: scale(.94); }
+/* Hover only on devices that really hover; on iPhone it sticks after a tap. */
+@media (hover: hover) {
+  .recording-thumb:not(:disabled):hover .thumb-frame video { transform: scale(1.04); }
+  .recording-thumb:not(:disabled):hover .thumb-play { opacity: 1; background: #000c; }
+}
+.thumb-duration { position: absolute; right: 8px; bottom: 8px; padding: 2px 6px; border-radius: 4px; background: #000b; color: #fff; font-size: 11px; font-variant-numeric: tabular-nums; }
+.thumb-pending { color: var(--muted); font-size: 12px; text-align: center; padding: 12px; background: repeating-linear-gradient(135deg, #141416 0 10px, #18181b 10px 20px); }
+.recording-meta { display: grid; gap: 4px; padding: 10px 12px 12px; }
+.recording-title { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; }
+.recording-title time { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reason-tag { flex-shrink: 0; padding: 2px 7px; border-radius: 4px; font-size: 11px; font-weight: 600; background: #29292e; color: #d4d4d8; }
+.reason-motion { background: #23332f; color: var(--teal); }
+.recording-meta .fine { margin: 0; }
+.recording-meta .recording-actions { margin-top: 6px; }
+.recording-meta .recording-actions > * { min-height: 36px; padding: 5px 10px; font-size: 12px; }
+.recording-tile.open .recording-meta { grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 16px; }
+.recording-tile.open .recording-meta .recording-actions { grid-column: 2; grid-row: 1 / span 2; margin: 0; }
+.recording-playback video { display: block; width: 100%; max-height: 75vh; max-height: 75dvh; background: #000; }
+.recording-playback .error-message { margin: 12px 12px 0; }
+@media (min-width: 1600px) {
+  .recording-gallery { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
+}
+@media (max-width: 680px) {
+  /* iPhone Safari zooms into any field under 16px. */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select { font-size: 16px; }
+  .recording-history { padding: 12px; }
+  .recording-filters { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .recording-filters select, .recording-filters input { width: 100%; min-width: 0; -webkit-appearance: none; appearance: none; }
+  .recording-filters input[type="date"] { min-height: 44px; }
+  .recording-filters select { min-height: 44px; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%); background-position: calc(100% - 16px) 50%, calc(100% - 11px) 50%; background-size: 5px 5px; background-repeat: no-repeat; padding-right: 28px; }
+  /* Two clips per row, like the iPhone Photos grid. */
+  .recording-gallery { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .recording-tile { border-radius: 6px; }
+  .thumb-play { width: 34px; height: 34px; }
+  .thumb-duration { right: 5px; bottom: 5px; font-size: 10px; padding: 1px 5px; }
+  .recording-meta { padding: 8px; gap: 2px; }
+  .recording-title { gap: 6px; font-size: 12px; }
+  .reason-tag { font-size: 10px; padding: 1px 5px; }
+  .recording-meta .fine { font-size: 11px; }
+  .recording-meta .recording-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: 6px; }
+  .recording-meta .recording-actions > * { min-height: 44px; padding: 4px; font-size: 12px; }
+  .recording-tile.open { margin-inline: -1px; }
+  .recording-tile.open .recording-meta { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .recording-tile.open .recording-meta .recording-actions { grid-column: auto; grid-row: auto; margin-top: 6px; }
+  .recording-playback video { max-height: 60vh; max-height: 60svh; }
+}
+@media (max-width: 340px) {
+  .recording-gallery { grid-template-columns: minmax(0, 1fr); }
+}
 .modal-backdrop { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; background: #000b; padding: 20px; }
 .recording-dialog { width: min(100%, 460px); max-height: 90dvh; overflow-y: auto; }
 .recording-dialog p { margin-block: 16px; }

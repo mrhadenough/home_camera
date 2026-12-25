@@ -169,7 +169,7 @@ function Console({ session, onSignOut, onExpired }: { session: Session; onSignOu
         {logoutError && <p role="alert" className="error-message">Sign out failed: {logoutError} You are still signed in.</p>}
         {page !== 'Live' && resources.filter(([, r]) => r.error).map(([name, r]) => <div role="alert" className="resource-error" key={name}><div><strong>{name} unavailable</strong><p>{r.error}</p></div><button onClick={r.retry}>Retry {name.toLowerCase()}</button></div>)}
         {page === 'Live' && <LiveCamera camera={camera.data} session={session} onExpired={onExpired} diagnostics={liveDiagnostics} onSettings={() => navigate('Settings')} />}
-        {page === 'History' && <div className="settings-stack">
+        {page === 'History' && <div className="settings-stack history-stack">
           <MotionRecording session={session} events={events.data} onExpired={onExpired} onSaved={() => { events.retry(); system.retry() }} />
           <RecordingHistory data={recordings.data} loading={recordings.loading} error={recordings.error} onRefresh={() => { recordings.retry(); events.retry() }} session={session} onExpired={onExpired} />
           <EventHistory data={events.data} loading={events.loading} /></div>}
