@@ -1,8 +1,9 @@
 """Explicit, fail-closed migration of an adopted camera-service ingress suffix.
 
 No list clearing, positional insert, credential migration, or camera-side writes.
-A complete-policy approval digest and durable journal permit explicit resumption;
-background monitoring only proposes changes. Other ACL layouts need manual review.
+A complete-policy approval digest and durable journal permit resumption. The
+background monitor applies a detected move after a router address change, and the
+script can do it by hand. Other ACL layouts need manual review.
 """
 from copy import deepcopy
 from dataclasses import asdict, replace
@@ -29,6 +30,16 @@ def service_suffix(rules, camera, source, target, *, require_block=True):
     source, target = private_ipv4(source), private_ipv4(target)
     if source == target or target == camera:
         raise FirewallError("Migration requires distinct router addresses, not the camera address.")
+    if any(rule.dst == target for rule in rules[0]):
+        raise FirewallError("Target already has ingress rules; review overlaps manually.")
+    start, suffix, ports = adopted_suffix(rules, camera, source, target, require_block=require_block)
+    migrated = [replace(rule, dst=target) for rule in suffix]
+    guards = [Rule(6, "any", 0, target, port, 0) for port in ports]
+    return start, migrated, guards
+
+
+def adopted_suffix(rules, camera, source, target=None, *, require_block=True):
+    """Validate the adopted service suffix routed to `source`; return (start, suffix, ports)."""
     blocked = bool(rules[2] and rules[2][-1].blocks_camera(camera))
     if require_block and not blocked:
         raise FirewallError("Migration requires the camera Internet block to remain present.")
@@ -45,11 +56,9 @@ def service_suffix(rules, camera, source, target, *, require_block=True):
         # a layout where earlier uplink grants/denies shadow the service suffix
         # or its staged guards (including wildcard/CIDR destinations).
         overlaps = rule.dst == "any" or any(ipaddress.IPv4Address(address) in ipaddress.IPv4Network(rule.dst)
-                                           for address in (source, target))
+                                           for address in (source, target) if address)
         if (rule.src != camera and rule.proto in (0, 6) and rule.dport in (0, *SERVICES) and overlaps):
             raise FirewallError("Earlier ingress rules overlap the services; review manually.")
-    if any(rule.dst == target for rule in rules[0]):
-        raise FirewallError("Target already has ingress rules; review overlaps manually.")
     ports, group, seen = [], [], set()
     for rule in suffix:
         if rule.proto != 6 or rule.sport != 0:
@@ -78,9 +87,69 @@ def service_suffix(rules, camera, source, target, *, require_block=True):
         raise FirewallError("Service suffix is missing a terminal service deny.")
     if set(ports) != set(SERVICES):
         raise FirewallError("All three adopted services require complete allow/deny groups; review missing services manually.")
-    migrated = [replace(rule, dst=target) for rule in suffix]
-    guards = [Rule(6, "any", 0, target, port, 0) for port in ports]
-    return start, migrated, guards
+    return start, suffix, ports
+
+
+def service_destination(rules):
+    """The one router address the adopted service rules are routed to."""
+    destinations = {r.dst for r in rules[0] if r.proto == 6 and r.dport in SERVICES}
+    if len(destinations) != 1:
+        raise FirewallError("Service rules must target exactly one router address; review manually.")
+    return next(iter(destinations))
+
+
+def client_plan(rules, camera, source, target):
+    """Replace an allowed client address in the service suffix and its camera return rules.
+
+    Order keeps every intermediate fail-closed and the camera Internet block in place,
+    and needs only one free slot in the camera list (the ESP32 holds 16 rules a list):
+    1. delete the old client's camera return allows (removing allows only narrows);
+    2. append the new client's return allows after the terminal camera deny, append a
+       copy of that deny, then delete the original, so the camera stays denied;
+    3. rebuild the ingress service suffix behind deny guards with the new client.
+    """
+    source, target = private_ipv4(source), private_ipv4(target)
+    if source == target or camera in (source, target):
+        raise FirewallError("Client migration requires two distinct client addresses, not the camera.")
+    if not (rules[2] and rules[2][-1].blocks_camera(camera)):
+        raise FirewallError("Migration requires the camera Internet block to remain present.")
+    router = service_destination(rules)
+    start, suffix, ports = adopted_suffix(rules, camera, router)
+    if not any(r.src == source and r.action in (1, 3) for r in suffix):
+        raise NothingToMigrate("No camera service rule allows the old client address.")
+    if any(target in (r.src, r.dst) for table in rules for r in table):
+        raise FirewallError("The new client address already appears in router rules; review manually.")
+    returns = [i for i, r in enumerate(rules[2][:-1])
+               if r.proto == 6 and r.src == camera and r.dst == source and r.sport in SERVICES.values()]
+    if not returns or any(r.dst == source for i, r in enumerate(rules[2]) if i not in returns):
+        raise FirewallError("Old client camera rules are not exact service return allows; review manually.")
+    current, result = deepcopy(rules), []
+
+    def add(rule, acl):
+        current[acl].append(rule)
+        result.append(("add", asdict(rule), encode(current), acl))
+
+    def delete(index, acl):
+        current[acl].pop(index)
+        result.append(("delete", index, encode(current), acl))
+
+    deny = rules[2][-1]
+    for index in reversed(returns):
+        delete(index, 2)
+    for index in returns:
+        add(replace(rules[2][index], dst=target), 2)
+    add(deny, 2)
+    delete(len(rules[2]) - len(returns) - 1, 2)  # The original terminal deny; its copy now ends the list.
+    migrated = [replace(r, src=target) if r.src == source else r for r in suffix]
+    guards = [Rule(6, "any", 0, router, port, 0) for port in ports]
+    for step in operations(current, start, migrated, guards):
+        result.append((*step, 0))
+        current = decode(step[2])
+    changes = [dict(acl=0, index=start + i, before=asdict(old), after=asdict(new))
+               for i, (old, new) in enumerate(zip(suffix, migrated)) if old != new]
+    changes += [dict(acl=2, index=i, before=asdict(rules[2][i]), after=asdict(replace(rules[2][i], dst=target)))
+                for i in returns]
+    return result, changes
 
 
 def operations(rules, start, migrated, guards):
@@ -112,6 +181,9 @@ def operations(rules, start, migrated, guards):
 
 
 class DestinationMigration:
+    """Move the service rules to a new router address. Subclasses change what moves."""
+    kind = "destination"
+
     def __init__(self, service):
         self.service = service
         self.journal = State(service.snapshot.path.with_suffix(".migration.json"))
@@ -130,8 +202,7 @@ class DestinationMigration:
         before = service.toggle.router.rules()
         if before != decode(snapshot["before"]):
             raise FirewallError("Router differs from the saved policy; no migration prepared.")
-        start, migrated, guards = service_suffix(before, service.toggle.camera, source, target)
-        steps = operations(before, start, migrated, guards)
+        steps, changes = self.plan(before, source, target)
         after = decode(steps[-1][2])
         updated = deepcopy(snapshot)
         updated["before"] = encode(after)
@@ -141,9 +212,14 @@ class DestinationMigration:
         proposal = dict(version=1, router=service.toggle.router.base, camera=service.toggle.camera,
                         source=source, target=target, snapshot=snapshot, updated_snapshot=updated,
                         plan=plan, before=encode(before), after=encode(after), steps=steps,
-                        changes=[dict(acl=0, index=start + i, before=asdict(old), after=asdict(new))
-                                 for i, (old, new) in enumerate(zip(before[0][start:], migrated))])
+                        changes=changes, kind=self.kind)
         return {**proposal, "approval": digest(proposal)}
+
+    def plan(self, before, source, target):
+        start, migrated, guards = service_suffix(before, self.service.toggle.camera, source, target)
+        changes = [dict(acl=0, index=start + i, before=asdict(old), after=asdict(new))
+                   for i, (old, new) in enumerate(zip(before[0][start:], migrated))]
+        return operations(before, start, migrated, guards), changes
 
     def preview(self, source, target):
         with self.service.locked():
@@ -176,16 +252,17 @@ class DestinationMigration:
             while data["step"] < len(steps):
                 index = data["step"]
                 expected = decode(proposal["before"] if index == 0 else steps[index - 1][2])
-                kind, argument, after = steps[index]
+                kind, argument, after = steps[index][:3]
+                acl = steps[index][3] if len(steps[index]) > 3 else 0  # Older journals: ingress only.
                 current = service.toggle.router.rules()
                 # Explicit resume may acknowledge an applied-but-uncommitted request.
                 if not (resume and current == decode(after)):
                     if current != expected:
                         raise FirewallError("Rules changed unexpectedly; stopped without further writes. Inspect migration journal.")
                     if kind == "add":
-                        service.toggle.router.add(Rule(**argument), acl=0)
+                        service.toggle.router.add(Rule(**argument), acl=acl)
                     else:
-                        service.toggle.router.delete(argument, acl=0)
+                        service.toggle.router.delete(argument, acl=acl)
                     if service.toggle.router.rules() != decode(after):
                         raise FirewallError("Migration step could not be verified; no further writes. Inspect/resume explicitly.")
                 data["step"] += 1
@@ -200,8 +277,20 @@ class DestinationMigration:
             return dict(changed_rules=len(proposal["changes"]), access="blocked", approval=approval)
 
 
+class ClientMigration(DestinationMigration):
+    """Replace one allowed client (the console server) address in the service rules.
+
+    Shares the destination journal so an interrupted move of either kind is resumed
+    before anything else changes.
+    """
+    kind = "client"
+
+    def plan(self, before, source, target):
+        return client_plan(before, self.service.toggle.camera, source, target)
+
+
 def detected_proposal(rules, camera, target):
-    """Read-only candidate discovery, not implicit ownership or apply authorization."""
+    """Read-only candidate discovery; the monitor applies it through DestinationMigration."""
     target = private_ipv4(target)
     sources = {r.dst for r in rules[0] if r.proto == 6 and r.dport in SERVICES and r.dst != target}
     if not sources:
@@ -210,4 +299,4 @@ def detected_proposal(rules, camera, target):
         raise FirewallError("Ambiguous service destinations; review manually.")
     source = next(iter(sources))
     _, migrated, _ = service_suffix(rules, camera, source, target, require_block=False)
-    return dict(source=source, target=target, rule_count=len(migrated), authorization_required=True)
+    return dict(source=source, target=target, rule_count=len(migrated))

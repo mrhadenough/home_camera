@@ -143,11 +143,20 @@ describe('camera Internet API', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
+  it('accepts the address-change note the server adds while it moves router rules', async () => {
+    const moving = { ...cameraInternet, destination_migration: { source: '192.168.1.46', target: '192.168.1.42', rule_count: 10 } }
+    fetchMock.mockImplementation(async () => response(moving))
+    await expect(api.cameraInternet()).resolves.toEqual(moving)
+    await expect(api.setCameraInternet({ action: 'block' }, session.csrf_token)).resolves.toEqual(moving)
+  })
+
   it.each([
     null, {}, { ...cameraInternet, configured: 'true' }, { ...cameraInternet, access: 'open' },
     { ...cameraInternet, mode: 'enabled' }, { ...cameraInternet, restore_at: '180' },
     ...[-1, 1.5, Number.MAX_SAFE_INTEGER + 1].map(restore_at => ({ ...cameraInternet, restore_at })),
     { ...cameraInternet, message: null }, { ...cameraInternet, router_password: 'unexpected' },
+    { ...cameraInternet, destination_migration: null }, { ...cameraInternet, destination_migration: { source: '192.168.1.46', target: 42, rule_count: 10 } },
+    { ...cameraInternet, destination_migration: { source: '192.168.1.46', target: '192.168.1.42', rule_count: 10, password: 'x' } },
   ])('rejects malformed read and mutation responses %j', async value => {
     fetchMock.mockImplementation(async () => response(value))
     await expect(api.cameraInternet()).rejects.toThrow('No camera state has been assumed')

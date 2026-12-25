@@ -73,6 +73,8 @@ export type CameraInternetStatus = {
   mode: 'blocked' | 'temporary' | 'persistent' | 'unmanaged' | 'unknown' | 'not_configured'
   restore_at: number | null
   message: string
+  // Present while the server moves the camera's router rules to a new router address.
+  destination_migration?: { source: string; target: string; rule_count: number }
 }
 export type CameraInternetAction =
   | { action: 'allow_temporary'; duration_seconds: number; confirm: true }
@@ -189,8 +191,13 @@ async function helpText(response: Response) {
     return typeof detail === 'string' && detail.length <= 200 && detail !== 'Invalid request' ? `${detail}.` : undefined
   } catch { return undefined }
 }
+const migrationCheck = (v: unknown) => object(v) && exactKeys(v, ['source', 'target', 'rule_count']) &&
+  typeof v.source === 'string' && typeof v.target === 'string' && typeof v.rule_count === 'number'
+const internetKeys = ['configured', 'access', 'mode', 'restore_at', 'message']
 const cameraInternetCheck: Check<CameraInternetStatus> = (v): v is CameraInternetStatus =>
-  object(v) && exactKeys(v, ['configured', 'access', 'mode', 'restore_at', 'message']) &&
+  object(v) && (Object.hasOwn(v, 'destination_migration')
+    ? exactKeys(v, [...internetKeys, 'destination_migration']) && migrationCheck(v.destination_migration)
+    : exactKeys(v, internetKeys)) &&
   typeof v.configured === 'boolean' && ['blocked', 'allowed', 'unknown'].includes(v.access as string) &&
   ['blocked', 'temporary', 'persistent', 'unmanaged', 'unknown', 'not_configured'].includes(v.mode as string) &&
   (v.restore_at === null || (typeof v.restore_at === 'number' && Number.isSafeInteger(v.restore_at) && v.restore_at >= 0)) &&

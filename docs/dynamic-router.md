@@ -197,12 +197,11 @@ clears or automatically rewrites those rules.** A current transport is not a pol
 audit. Router authentication, mappings, camera reservation and camera Wi-Fi still
 must work; a router reporting zero AP clients cannot route to a disconnected camera.
 
-The API's firewall observer now proposes stale service-destination migrations on
-fresh named transport, including after a restart or a second DHCP change. It never
-applies them automatically. Review/adopt the exact policy and explicitly authorize
-[guarded service migration](camera-firewall.md#explicit-service-destination-migration-after-dhcp-changes);
-unknown layouts/overlaps remain manual work. Deploy the rebuilt API for these new
-proposals; the host watcher's transport-only behavior is unchanged.
+The API's firewall monitor moves stale camera service rules to the router's new
+address on fresh named transport, including after a restart or a second DHCP change.
+See [service rules follow router address changes](camera-firewall.md#service-rules-follow-router-address-changes);
+unknown layouts/overlaps remain manual work. The host watcher's transport-only
+behavior is unchanged.
 
 For the reported `.46 → .42` change, the protected `/mappings` page returned a
 303 redirect to its login page. Candidate discovery now recognizes that exact

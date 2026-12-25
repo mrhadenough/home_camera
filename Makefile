@@ -21,7 +21,7 @@ TOOLS = $(COMPOSE) $(COMPOSE_FILES) run --rm --build --user "$$(id -u):$$(id -g)
 # Preserve host-watcher routing during normal rebuilds/down operations.
 COMPOSE_FILES = $(if $(filter off,$(MONITOR)),,$(if $(wildcard .local/router-discovery/compose.json),-f compose.yaml -f .local/router-discovery/compose.json))
 
-.PHONY: up setup camera-setup camera-discover camera-connect camera-apply firewall-check reset-password stop down
+.PHONY: up setup camera-setup camera-discover camera-connect camera-apply firewall-check firewall-client reset-password stop down
 
 # Setup is idempotent: existing credentials and .env are preserved.
 up: setup
@@ -52,6 +52,11 @@ camera-apply: setup
 firewall-check:
 	@test -n "$(FROM)" && test -n "$(TO)" || { echo "Usage: make firewall-check FROM=old-router-ip TO=current-router-ip"; exit 2; }
 	$(TOOLS) scripts/migrate_firewall.py --from-ip $(FROM) --to-ip $(TO) $(FIREWALL_ARGS)
+
+# Server address changed: make firewall-client FROM=old-server-ip TO=new-server-ip ROUTER=router-ip
+firewall-client:
+	@test -n "$(FROM)" && test -n "$(TO)" && test -n "$(ROUTER)" || { echo "Usage: make firewall-client FROM=old-server-ip TO=new-server-ip ROUTER=router-ip"; exit 2; }
+	$(TOOLS) scripts/migrate_firewall.py --client --router-ip $(ROUTER) --from-ip $(FROM) --to-ip $(TO) $(FIREWALL_ARGS)
 
 reset-password:
 	$(TOOLS) scripts/setup.py --reset-password

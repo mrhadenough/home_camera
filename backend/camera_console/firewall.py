@@ -9,10 +9,13 @@ import time
 
 from .config import Settings
 from .router_firewall import FirewallError, Router, State, Toggle, decode
-from .firewall_migration import detected_proposal
+from .firewall_migration import DestinationMigration, detected_proposal
 from .router_network import RouterNetwork
 
 log = logging.getLogger(__name__)
+
+# After a failed automatic rule move, wait before trying again so access is not toggled repeatedly.
+REPAIR_RETRY_SECONDS = 300
 
 
 class CameraFirewall:
@@ -24,6 +27,8 @@ class CameraFirewall:
         self.restore_failed = False
         self.last_health = None
         self.health_checked_at = None
+        self.repair_failed = False
+        self.repair_retry_at = 0.0
         if not self.configured:
             return
         if password is None and settings.router_password_file:
@@ -41,6 +46,9 @@ class CameraFirewall:
         self.plan = State(directory / f"{key}.access.json")
         self.toggle = Toggle(router, settings.camera_ipv4, self.snapshot)
         self.network = RouterNetwork(settings)
+        self.migration = DestinationMigration(self)
+        # Persistent access closed only so the rules could move; reopened afterwards.
+        self.reopen = State(directory / f"{key}.reopen.json")
 
     @contextmanager
     def locked(self):
@@ -84,9 +92,11 @@ class CameraFirewall:
                 if proposal:
                     result["destination_migration"] = proposal
                     result["message"] += (
-                        f" Service destinations still target {proposal['source']}; "
-                        f"proposed migration to {proposal['target']} ({proposal['rule_count']} rules). "
-                        "Review with scripts/migrate_firewall.py; explicit approval and a blocked policy are required."
+                        f" The router address changed to {proposal['target']}, but camera service rules could not be "
+                        "updated automatically yet; retrying. Inspect the router if this persists."
+                        if self.repair_failed else
+                        f" The router address changed to {proposal['target']}; camera service rules are being "
+                        "updated automatically."
                     )
             except (FirewallError, ValueError):
                 result["message"] += " Service destinations need manual review; no automatic ACL changes were made."
@@ -129,6 +139,8 @@ class CameraFirewall:
         if not self.configured:
             raise FirewallError("Firewall controls are not configured")
         with self.locked():
+            # The person's choice replaces any access the automatic repair meant to reopen.
+            self.reopen.path.unlink(missing_ok=True)
             if action == "block":
                 # Restore first; never discard an open-window intent before verification.
                 self.toggle.on()
@@ -139,20 +151,87 @@ class CameraFirewall:
                     raise FirewallError("Unsupported action")
                 if action == "allow_temporary" and (type(duration_seconds) is not int or not 30 <= duration_seconds <= 3600):
                     raise FirewallError("Temporary access requires a duration of 30–3600 seconds")
-                if self.status_locked()["access"] != "blocked":
-                    raise FirewallError("Only a verified blocked policy can be opened")
-                # Persist recovery intent BEFORE removing any rule. Toggle.off separately
-                # fsyncs its exact snapshot before deleting just the terminal deny.
                 mode = "temporary" if action == "allow_temporary" else "persistent"
                 deadline = math.ceil(time.time()) + duration_seconds if mode == "temporary" else None
-                self.save_plan(mode, deadline, phase="prepared")
-                self.toggle.off()
-                self.save_plan(mode, deadline)
+                self.open_locked(mode, deadline)
             result = self.status_locked()
             expected = "blocked" if action == "block" else "allowed"
             if result["access"] != expected:
                 raise FirewallError("Firewall change could not be verified")
             return result
+
+    def open_locked(self, mode, deadline):
+        if self.status_locked()["access"] != "blocked":
+            raise FirewallError("Only a verified blocked policy can be opened")
+        # Persist recovery intent BEFORE removing any rule. Toggle.off separately
+        # fsyncs its exact snapshot before deleting just the terminal deny.
+        self.save_plan(mode, deadline, phase="prepared")
+        self.toggle.off()
+        self.save_plan(mode, deadline)
+
+    def close_for_repair(self):
+        """Rules move only under a verified block: remember persistent access, then block."""
+        with self.locked():
+            if self.status_locked()["access"] != "allowed":
+                return
+            # A temporary window is closed early; restarts close those windows too.
+            if self.read_plan()["mode"] == "persistent" and self.reopen.load() is None:
+                self.reopen.save({"mode": "persistent"})
+            self.toggle.on()
+            self.save_plan("blocked")
+            self.restore_failed = False
+
+    def reopen_after_repair(self, *, give_back=False):
+        with self.locked():
+            if self.reopen.load() is None:
+                return
+            status = self.status_locked()
+            if status["access"] != "blocked" or ("destination_migration" in status and not give_back):
+                return  # Keep the intent until the rules are current and verified.
+            self.open_locked("persistent", None)
+            if self.status_locked()["access"] != "allowed":
+                raise FirewallError("Reopened access could not be verified")
+            self.reopen.path.unlink()
+
+    def repair_destinations(self, proposal):
+        """Follow a router address change by moving the camera service rules to it.
+
+        Uses the journaled, step-verified migration with its own approval digest. An
+        interrupted move resumes from its journal; unexpected rules stop it without guessing.
+        """
+        journal = self.migration.journal.load()
+        unfinished = isinstance(journal, dict) and journal.get("phase") != "complete"
+        if not unfinished and (not proposal or time.monotonic() < self.repair_retry_at):
+            self.reopen_after_repair()
+            return False
+        try:
+            if unfinished:
+                plan = journal["proposal"]
+                self.migration.apply(plan["source"], plan["target"], plan["approval"], resume=True)
+                target = plan["target"]
+            else:
+                self.close_for_repair()
+                preview = self.migration.preview(proposal["source"], proposal["target"])
+                self.migration.apply(proposal["source"], proposal["target"], preview["approval"])
+                target = proposal["target"]
+            self.reopen_after_repair()
+        except (FirewallError, OSError, ValueError, TypeError, KeyError):
+            if not self.repair_failed:
+                log.warning("Camera service rules could not be moved to the new router address; "
+                            "retrying without guessing. Inspect the router if this persists.")
+            self.repair_failed = True
+            self.repair_retry_at = time.monotonic() + REPAIR_RETRY_SECONDS
+            try:  # If no move started, give back persistent access on the old rules.
+                journal = self.migration.journal.load()
+                if not (isinstance(journal, dict) and journal.get("phase") != "complete"):
+                    self.reopen_after_repair(give_back=True)
+            except (FirewallError, OSError, ValueError, TypeError, KeyError):
+                pass
+            return True
+        log.info("Camera service rules moved to %s after a router address change.", target)
+        self.repair_failed = False
+        self.repair_retry_at = 0.0
+        return True
 
     def reconcile(self, recover=False):
         if not self.configured:
@@ -184,18 +263,19 @@ class CameraFirewall:
         self.worker.start()
 
     def monitor(self):
-        """Observe policy even with no browser open; never repair unknown ACL drift."""
+        """Observe policy even with no browser open; follow router address changes, never other drift."""
         status = self.status()
-        migration = status.get("destination_migration")
-        health = (status["access"], status["mode"], repr(migration))
+        try:
+            if self.repair_destinations(status.get("destination_migration")):
+                status = self.status()
+        except (FirewallError, OSError, ValueError, TypeError, KeyError):
+            pass  # Unreadable repair state: the status below already reports it.
+        health = (status["access"], status["mode"])
         if health != self.last_health:
             if status["access"] == "unknown":
                 log.warning("Camera firewall health is unknown; inspect router connectivity and policy. Monitoring will retry without rewriting ACLs.")
             elif self.last_health is not None:
-                log.info("Camera firewall policy is observable again (access=%s, mode=%s).", *health[:2])
-            if migration:
-                log.warning("Camera service ACL destination migration proposed (%s -> %s, %s rules); explicit operator approval required.",
-                            migration["source"], migration["target"], migration["rule_count"])
+                log.info("Camera firewall policy is observable again (access=%s, mode=%s).", *health)
         self.last_health = health
         self.health_checked_at = time.time()
         return status

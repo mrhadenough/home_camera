@@ -41,13 +41,34 @@ Private snapshots, intent records and per-router locks persist under `.local/dat
 
 Do not edit router ACLs, run the standalone CLI, or operate another controller concurrently with the console. The service serializes its own requests and worker, but the firmware provides no atomic compare-and-delete transaction with other administrators; an external edit can still race an indexed deletion. On policy drift, the console reports unknown rather than overwriting whole ACL lists. A restore may put the camera deny back but still report drift because other rules differ.
 
-## Explicit service-destination migration after DHCP changes
+## Service rules follow router address changes
 
-SQLite does not control these live ACLs. Once named-router monitoring is current,
-firewall observation also reports candidate stale service destinations in Settings
-and the API log. This is a proposal, not proof of ownership or permission to apply;
-Internet-block status remains separate from ingress-policy health. Rebuild the API
-to enable this new observation logic. No automatic-apply policy is enabled.
+SQLite does not control these live ACLs. When the router gets a new address (for
+example from DHCP after a power cut) and named-router monitoring is current, the
+API's background monitor moves the camera service rules to the new address by
+itself, usually within 10 seconds. Nobody needs to approve or run anything. Settings
+says the rules are being updated while this runs, and the API log records the move.
+
+The automatic move uses the same guarded, journaled steps as the manual command
+below and needs a blocked camera:
+
+- **Blocked:** the rules move and the camera stays blocked.
+- **Persistent access:** the camera is blocked, the rules move, then persistent
+  access is turned back on. A private `*.reopen.json` file remembers this across
+  restarts. Choosing **Block** or **Allow** yourself replaces it.
+- **Temporary access:** the window is closed early so the rules can move.
+
+If the move cannot start (for example the router does not answer), persistent access
+is restored on the old rules and the monitor tries again after 5 minutes. An
+interrupted move resumes from its journal on the next check. Unexpected rule changes
+or an unknown layout stop the move without further writes; Settings then reports the
+problem and the manual steps below apply.
+
+### Manual migration
+
+For the adopted three-service layout (TCP 8554, 2020, 1024), you can still review and
+apply a move by hand. Run it from the deployment checkout using the same persisted
+data directory, and do not run it while the API is moving the same rules:
 
 For the adopted three-service layout (TCP 8554, 2020, 1024), review the exact diff
 from the deployment checkout using the same persisted data directory:
@@ -59,6 +80,22 @@ make firewall-check FROM=192.168.1.46 TO=192.168.1.42 FIREWALL_ARGS="--approve D
 ```
 
 It runs in Docker and says **Nothing to do** if no rule uses the old address.
+
+### When the server's address changes
+
+The service rules also name the machines allowed to reach the camera. If the console
+server gets a new address, move its rules (the three service allows and the three
+camera return allows) the same way, naming the router's current address:
+
+```sh
+make firewall-client FROM=192.168.1.43 TO=192.168.1.100 ROUTER=192.168.1.35
+# After review, repeat with FIREWALL_ARGS="--approve DIGEST"
+```
+
+Only the named client changes; other allowed clients keep their rules. The ESP32
+holds at most 16 rules per list, so the old return allows are removed before the new
+ones are added; the camera Internet deny stays in place throughout. Reserve the
+server's address in the main router's DHCP to avoid this.
 
 `--to-ip` (`TO`) explicitly authorizes sending saved router credentials to that management
 address. This standalone administrative command never launches the configured app,
@@ -81,7 +118,8 @@ delete because firmware has no atomic compare-and-swap; coordinate all other wri
 
 A private `*.rules.migration.json` journal is fsynced before mutations and at every
 verified step. Any mismatch/failure stops further writes; it never clears a list,
-replays a request automatically, or guesses a rollback. Inspect the router/journal,
+replays an unverified request, or guesses a rollback. The API resumes only from an
+exact known intermediate state. Inspect the router/journal,
 then explicitly use the **original** arguments/digest plus `--resume` to continue
 from an exact known intermediate state. If management moved again, `--connect-ip`
 with `--resume` separately authorizes that new transport; the original approved
