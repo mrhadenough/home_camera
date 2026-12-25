@@ -35,6 +35,7 @@ export default function FeatureSettings({ session, onExpired, onSaved }: {
     // Recording on motion needs both others: turn them on with it, and it off with them.
     if (key === 'motion_recording_enabled' && value) next.recording_enabled = next.onvif_events_enabled = true
     if (!next.recording_enabled || !next.onvif_events_enabled) next.motion_recording_enabled = false
+    if (!next.onvif_events_enabled) next.slack_notifications_enabled = false
     setValues(next); setMessage(''); setError('')
   }
   async function save(event: React.FormEvent) {

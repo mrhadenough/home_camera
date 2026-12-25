@@ -32,10 +32,10 @@ export const disabledRecordingStatus: RecordingStatus = {
 
 export const featureSettings = {
   revision: 0,
-  values: { recording_enabled: true, onvif_events_enabled: false, motion_recording_enabled: false,
+  values: { recording_enabled: true, onvif_events_enabled: false, motion_recording_enabled: false, slack_notifications_enabled: false,
     ptz_velocity: 1.0, recording_max_seconds: 300, recording_storage_max_bytes: 2147483648,
     recording_min_free_bytes: 268435456, recording_retention_days: 7 },
-  availability: { recording: true, events: true, ptz: true },
+  availability: { recording: true, events: true, ptz: true, slack: true },
 }
 
 export const connectionSettings: ConnectionSettings = {

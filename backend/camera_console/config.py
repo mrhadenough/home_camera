@@ -1,6 +1,6 @@
 """Fail-closed boot defaults; write-only device preferences live in connections.py."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import ipaddress
 import os
 from pathlib import Path
@@ -38,6 +38,9 @@ class Settings:
     onvif_events_origin: str = ""
     onvif_events_enabled: bool = False
     motion_recording_enabled: bool = False
+    # Optional motion alerts. Wrong values only leave Slack off; see notifications.py.
+    slack_bot_token: str = field(default="", repr=False)
+    slack_channel_id: str = ""
     # Set only where a supervisor (Compose restart policy) starts the API again.
     self_restart: bool = False
 
@@ -163,5 +166,7 @@ class Settings:
             onvif_events_origin=os.getenv("ONVIF_EVENTS_ORIGIN", ""),
             onvif_events_enabled=os.getenv("ONVIF_EVENTS_ENABLED", "0") == "1",
             motion_recording_enabled=os.getenv("MOTION_RECORDING_ENABLED", "0") == "1",
+            slack_bot_token=os.getenv("SLACK_BOT_TOKEN", "").strip(),
+            slack_channel_id=os.getenv("SLACK_CHANNEL_ID", "").strip(),
             self_restart=os.getenv("APP_SELF_RESTART", "0") == "1",
         )

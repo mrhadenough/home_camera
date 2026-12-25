@@ -149,6 +149,7 @@ svg { flex-shrink: 0; }
 .recording-row .fine { margin: 4px 0 0; }
 .recording-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .motion-recording > label { display: flex; align-items: center; justify-content: space-between; gap: 16px; cursor: pointer; }
+.motion-recording > label + label { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
 .motion-recording label .fine { display: block; margin-top: 4px; }
 .motion-recording input { flex-shrink: 0; width: 22px; height: 22px; margin: 0; }
 .motion-log summary { cursor: pointer; }

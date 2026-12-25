@@ -26,17 +26,20 @@ export type Events = {
   items: CameraEvent[]; subscription: 'not_configured' | 'connecting' | 'subscribed' | 'unavailable'
   message?: string; last_event_at?: number | null
   motion_recording?: { enabled: boolean; listening: boolean; last_result: 'started' | 'busy' | 'disabled' | 'unavailable' | null }
+  slack?: { last_error: SlackProblem | null }
 }
+const slackProblems = ['not_in_channel', 'channel_not_found', 'missing_scope', 'invalid_auth', 'unreachable', 'rejected', 'no_snapshot'] as const
+export type SlackProblem = typeof slackProblems[number]
 export type System = {
   mode: 'demo' | 'live'; camera_configured: boolean; recording_armed: boolean
   storage: { configured: boolean }; version: string
 }
 export type FeatureValues = {
-  recording_enabled: boolean; onvif_events_enabled: boolean; motion_recording_enabled: boolean
+  recording_enabled: boolean; onvif_events_enabled: boolean; motion_recording_enabled: boolean; slack_notifications_enabled: boolean
   ptz_velocity: number; recording_max_seconds: number; recording_storage_max_bytes: number
   recording_min_free_bytes: number; recording_retention_days: number
 }
-export type FeatureSettings = { values: FeatureValues; revision: number; availability: { recording: boolean; events: boolean; ptz: boolean } }
+export type FeatureSettings = { values: FeatureValues; revision: number; availability: { recording: boolean; events: boolean; ptz: boolean; slack: boolean } }
 // Public saved configuration only. Secrets are write-only and never part of a response.
 export type ConnectionValues = {
   router_url: string; camera_ipv4: string; camera_mode: 'demo' | 'live'
@@ -125,17 +128,22 @@ const eventsCheck: Check<Events> = (v): v is Events => object(v) && Array.isArra
   (v.message === undefined || typeof v.message === 'string') && (v.last_event_at === undefined || v.last_event_at === null || timestamp(v.last_event_at)) &&
   (v.motion_recording === undefined || (object(v.motion_recording) && typeof v.motion_recording.enabled === 'boolean' &&
     typeof v.motion_recording.listening === 'boolean' && (!v.motion_recording.listening || (v.motion_recording.enabled && v.subscription === 'subscribed')) &&
-    (v.motion_recording.last_result === null || ['started', 'busy', 'disabled', 'unavailable'].includes(v.motion_recording.last_result as string))))
+    (v.motion_recording.last_result === null || ['started', 'busy', 'disabled', 'unavailable'].includes(v.motion_recording.last_result as string)))) &&
+  (v.slack === undefined || (object(v.slack) && (v.slack.last_error === null || (slackProblems as readonly unknown[]).includes(v.slack.last_error))))
+// TEMPORARY: remove with the Slack test button.
+const slackTestCheck: Check<{ error: SlackProblem | null }> = (v): v is { error: SlackProblem | null } => object(v) &&
+  (v.error === null || (slackProblems as readonly unknown[]).includes(v.error))
 const systemCheck: Check<System> = (v): v is System => object(v) && (v.mode === 'demo' || v.mode === 'live') && v.camera_configured === (v.mode === 'live') && typeof v.recording_armed === 'boolean' && (v.mode === 'live' || v.recording_armed === false) && object(v.storage) && typeof v.storage.configured === 'boolean' && typeof v.version === 'string'
 const featureValuesCheck: Check<FeatureValues> = (v): v is FeatureValues => object(v) &&
-  ['recording_enabled', 'onvif_events_enabled', 'motion_recording_enabled'].every(k => typeof v[k] === 'boolean') &&
+  ['recording_enabled', 'onvif_events_enabled', 'motion_recording_enabled', 'slack_notifications_enabled'].every(k => typeof v[k] === 'boolean') &&
   typeof v.ptz_velocity === 'number' && Number.isFinite(v.ptz_velocity) && v.ptz_velocity >= 0.1 && v.ptz_velocity <= 1 &&
   [['recording_max_seconds', 1, 86400], ['recording_storage_max_bytes', 1048576, 1024 ** 5],
     ['recording_min_free_bytes', 0, 1024 ** 5], ['recording_retention_days', 1, 3650]].every(([key, low, high]) =>
     typeof v[key] === 'number' && Number.isSafeInteger(v[key]) && (v[key] as number) >= (low as number) && (v[key] as number) <= (high as number)) &&
-  (!v.motion_recording_enabled || (v.recording_enabled === true && v.onvif_events_enabled === true))
+  (!v.motion_recording_enabled || (v.recording_enabled === true && v.onvif_events_enabled === true)) &&
+  (!v.slack_notifications_enabled || v.onvif_events_enabled === true)
 const featureSettingsCheck: Check<FeatureSettings> = (v): v is FeatureSettings => object(v) && featureValuesCheck(v.values) && bytes(v.revision) &&
-  object(v.availability) && ['recording', 'events', 'ptz'].every(k => typeof (v.availability as Record<string, unknown>)[k] === 'boolean')
+  object(v.availability) && ['recording', 'events', 'ptz', 'slack'].every(k => typeof (v.availability as Record<string, unknown>)[k] === 'boolean')
 const healthCheck: Check<Health> = (v): v is Health => object(v) && v.status === 'ok' && (v.mode === 'demo' || v.mode === 'live')
 
 const exactKeys = (v: Record<string, unknown>, keys: string[]) => Object.keys(v).length === keys.length && keys.every(key => Object.hasOwn(v, key))
@@ -204,7 +212,7 @@ async function request(path: string, init: RequestInit = {}): Promise<Response> 
       ...init,
       credentials: 'same-origin',
       cache: 'no-store',
-      signal: AbortSignal.any([AbortSignal.timeout(helpfulPaths.includes(path) ? 45000 : 12000), ...(init.signal ? [init.signal] : [])]),
+      signal: AbortSignal.any([AbortSignal.timeout(helpfulPaths.includes(path) || path === 'slack-test' ? 45000 : 12000), ...(init.signal ? [init.signal] : [])]),
       headers: { Accept: 'application/json', ...init.headers },
     })
   } catch (error) {
@@ -271,6 +279,9 @@ export const api = {
     })
   },
   events: (signal?: AbortSignal) => json('events', eventsCheck, { signal }),
+  // TEMPORARY: remove with the Slack test button.
+  slackTest: (csrfToken: string, signal?: AbortSignal) =>
+    json('slack-test', slackTestCheck, { method: 'POST', signal, headers: { 'X-CSRF-Token': csrfToken } }),
   system: (signal?: AbortSignal) => json('system', systemCheck, { signal }),
   health: (signal?: AbortSignal) => json('health', healthCheck, { signal }),
   ptz: async (action: PtzRequest, csrfToken: string, signal?: AbortSignal) => {

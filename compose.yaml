@@ -39,6 +39,9 @@ services:
       RECORDING_STORAGE_MAX_BYTES: ${RECORDING_STORAGE_MAX_BYTES:-2147483648}
       RECORDING_MIN_FREE_BYTES: ${RECORDING_MIN_FREE_BYTES:-268435456}
       RECORDING_RETENTION_DAYS: ${RECORDING_RETENTION_DAYS:-7}
+      # Optional motion alerts. Only this container receives the token.
+      SLACK_BOT_TOKEN: ${SLACK_BOT_TOKEN:-}
+      SLACK_CHANNEL_ID: ${SLACK_CHANNEL_ID:-}
     secrets:
       - console_password_hash
       - router_password

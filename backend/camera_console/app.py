@@ -30,6 +30,7 @@ from .features import FeatureSettings, FeatureStore
 from .connections import ConnectionStore, ConnectionUpdate, origin
 from .connection_status import ConnectionDiagnostics, ConnectionStatus
 from .monitoring import RecoveryMonitor
+from .notifications import SlackNotifier
 
 
 class Login(BaseModel):
@@ -127,8 +128,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     firewall = CameraFirewall(settings, password=connections.value.router_password.get_secret_value())
     recordings = Recordings(settings, source=connections.media_source)
     recordings.network_ready = connections.network.ready
+    notifier = SlackNotifier(settings, source=connections.media_source)
     events = Events(settings, camera.account if isinstance(camera, LiveCamera) else None,
-                    on_motion=recordings.motion)
+                    on_motion=recordings.motion, on_alert=notifier.motion)
     events.network_ready = connections.network.ready
     recovery = RecoveryMonitor(camera, events)
     @asynccontextmanager
@@ -171,6 +173,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await asyncio.gather(pair_task, return_exceptions=True)
             await asyncio.to_thread(recovery.stop)
             await asyncio.to_thread(events.stop)
+            await asyncio.to_thread(notifier.stop)
             await asyncio.to_thread(recordings.shutdown)
             await asyncio.to_thread(firewall.stop)
     app = FastAPI(title="Tapo Console", version="0.1.0", lifespan=lifespan,
@@ -178,6 +181,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.media_relay = media
     app.state.recordings = recordings
     app.state.events = events
+    app.state.notifier = notifier
     app.state.recovery = recovery
     app.state.connections = connections
     app.state.connection_diagnostics = diagnostics
@@ -225,6 +229,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"values": preferences.value.model_dump(), "revision": preferences.revision,
                 "availability": {"recording": recordings.configured and settings.camera_mode == "live",
                                  "events": events.configured,
+                                 "slack": notifier.configured and events.configured,
                                  "ptz": isinstance(camera, LiveCamera) and camera.onvif is not None}}
 
     @app.get("/api/settings", dependencies=[Depends(authenticated)])
@@ -246,7 +251,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if recordings.active_id and any(getattr(payload, k) != getattr(previous, k) for k in policy):
                     raise HTTPException(409, "Stop recording before changing storage or clip limits")
                 availability = feature_payload()["availability"]
-                for field, capability in (("recording_enabled", "recording"), ("onvif_events_enabled", "events")):
+                for field, capability in (("recording_enabled", "recording"), ("onvif_events_enabled", "events"),
+                                          ("slack_notifications_enabled", "slack")):
                     if getattr(payload, field) and not getattr(previous, field) and not availability[capability]:
                         raise HTTPException(409, "This feature requires camera or storage setup on the server")
                 preferences.save(payload)
@@ -549,7 +555,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/events", dependencies=[Depends(authenticated)])
     def event_history():
-        return events.status()
+        return {**events.status(), "slack": notifier.status()}
+
+    # TEMPORARY: remove with the Slack test button.
+    @app.post("/api/slack-test", dependencies=[Depends(mutation)])
+    def slack_test():
+        if not notifier.configured:
+            raise HTTPException(409, "Slack is not set up on the server")
+        if not notifier.test_lock.acquire(blocking=False):
+            raise HTTPException(409, "A test message is already being sent")
+        try:
+            return {"error": notifier.test()}
+        finally:
+            notifier.test_lock.release()
 
     @app.get("/api/system", dependencies=[Depends(authenticated)])
     def system():

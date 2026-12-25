@@ -93,7 +93,7 @@ def test_runtime_toggles_restart_consumer_and_persist_over_legacy_env(settings):
     with TestClient(app, base_url=ORIGIN) as client:
         h = headers(client)
         initial = client.get("/api/settings").json()
-        assert initial["availability"] == {"events": True, "recording": True, "ptz": True}
+        assert initial["availability"] == {"events": True, "recording": True, "ptz": True, "slack": False}
         values = initial["values"]
         assert values["ptz_velocity"] == 1.0
         assert app.state.media_relay.camera.onvif._velocity == 1.0

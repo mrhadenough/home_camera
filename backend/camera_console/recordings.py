@@ -95,7 +95,7 @@ class FFmpegWorker:
         process = subprocess.Popen(self.command(fd, max_bytes), stdin=subprocess.PIPE,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                    pass_fds=(fd,), close_fds=True,
-                                   env={k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")})
+                                   env={k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy") and k != "SLACK_BOT_TOKEN"})
         begin = changed = time.monotonic()
         size = 0
         announced = False
@@ -395,7 +395,7 @@ class Recordings:
         """Apply under lock; an active clip keeps its original encoding policy."""
         with self.lock:
             self.enabled = preferences.recording_enabled
-            values = preferences.model_dump(exclude={"recording_enabled", "ptz_velocity"})
+            values = preferences.model_dump(exclude={"recording_enabled", "ptz_velocity", "slack_notifications_enabled"})
             self.settings = replace(self.settings, **values)
             if isinstance(self.worker, FFmpegWorker):
                 self.worker.settings = self.settings

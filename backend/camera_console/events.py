@@ -182,10 +182,12 @@ def serialized_lifecycle(method):
 
 
 class Events:
-    def __init__(self, settings, account=None, client=None, on_motion=None):
+    def __init__(self, settings, account=None, client=None, on_motion=None, on_alert=None):
         self.configured = bool(settings.camera_mode == "live" and account and account.onvif_url)
         self.enabled = bool(settings.onvif_events_enabled and self.configured)
         self.on_motion = on_motion
+        self.on_alert = on_alert
+        self.alert_enabled = False  # Set from the saved preferences.
         self.motion_enabled = bool(getattr(settings, "motion_recording_enabled", False))
         self.last_motion_result = None
         self.idle_topics = set()  # Reported inactive during this subscription.
@@ -225,6 +227,8 @@ class Events:
     @serialized_lifecycle
     def configure(self, preferences):
         enabled = preferences.onvif_events_enabled and self.configured
+        alert = bool(getattr(preferences, "slack_notifications_enabled", False))
+        self.alert_enabled = False
         # Never hold the recorder lock while joining its event callback thread.
         self.motion_enabled = False
         if not enabled:
@@ -246,8 +250,10 @@ class Events:
                 self.enabled = True
                 # Arm before spawning so the first Changed notification is not lost.
                 self.motion_enabled = preferences.motion_recording_enabled
+                self.alert_enabled = alert
                 self.start()
         self.motion_enabled = preferences.motion_recording_enabled
+        self.alert_enabled = alert
 
 
     @serialized_lifecycle
@@ -328,10 +334,16 @@ class Events:
                 # The C200C labels every message Initialized and reports nothing while
                 # idle. So only an active state in the first reply can be an old one.
                 fresh = event.get("trigger") or self.synchronized or topic in self.idle_topics
-                if not (self.enabled and self.motion_enabled and self.on_motion):
+                record = self.enabled and self.motion_enabled and self.on_motion
+                alert = self.enabled and self.alert_enabled and self.on_alert
+                if not (record or alert):
                     continue
                 if not fresh:
                     logger.warning("Motion was already active when the event subscription started; waiting for the next report.")
+                    continue
+                if alert:
+                    self.on_alert()
+                if not record:
                     continue
                 result = self.on_motion()
                 if result == "unavailable" and self.last_motion_result != result:

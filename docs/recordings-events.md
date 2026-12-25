@@ -78,6 +78,24 @@ recording history reads return an error rather than a misleading empty library.
 
 This trigger is generic motion, not person recognition. It does not send PTZ commands. For the camera to follow a subject while the server records, turn on Motion Tracking in the Tapo app. Check a walk-through clip to confirm both behaviors on your firmware. The [C200C V5 specifications](https://www.tapo.com/en/product/smart-camera/tapo-c200c/v5/) list Person Detection and On-Device Machine Learning. To check local operation, enable Person Detection in the app, select Detection Recording for microSD, and test with camera Internet blocked but LAN access intact. Check a new person-labelled event, not just a generic server clip; absence of a remote push notification does not establish that local detection stopped.
 
+## Slack messages on motion
+
+Optional. Each motion sends one message with a picture to one Slack channel. Reports less
+than 10 seconds apart are one motion, as for clips. **Record on motion** can stay off.
+
+1. Create a Slack app with the bot scopes `chat:write` and `files:write`, install it, and
+   invite it to a channel. Prefer a private channel: its members see the camera pictures.
+2. Set these in `.env`, then run `make up`:
+   - `SLACK_BOT_TOKEN`: the Bot User OAuth Token, `xoxb-...`. App-level tokens (`xapp-...`) do not work.
+   - `SLACK_CHANNEL_ID`: the channel ID, `C...`, not its name.
+3. Turn on **History → Notify in Slack on motion**. It starts off.
+
+The server needs outbound HTTPS to `slack.com` and `files.slack.com`. The camera does not
+need Internet access. Messages are sent in the background and never delay a recording. The
+server tries three times, then shows the problem in History and in the API logs. If no picture
+is available, only text is sent. While Slack is down, only a few messages wait; others are skipped.
+The token goes only to the API container and is never logged or returned to the browser.
+
 ## Offline verification
 
 ```sh

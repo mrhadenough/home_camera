@@ -61,7 +61,7 @@ describe('Runtime settings', () => {
 
   it('loads persisted settings on entry and disables unavailable features', async () => {
     fetchMock.mockResolvedValueOnce(response({ ...featureSettings,
-      values: { ...featureSettings.values, recording_enabled: false }, availability: { events: false, recording: false, ptz: false } }))
+      values: { ...featureSettings.values, recording_enabled: false }, availability: { events: false, recording: false, ptz: false, slack: false } }))
     await open()
     expect(screen.getByRole('checkbox', { name: 'Recording' })).toBeDisabled()
     expect(screen.getByRole('checkbox', { name: 'Motion history' })).toBeDisabled()

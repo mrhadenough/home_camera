@@ -59,7 +59,7 @@ it('explains a clip that could not be recorded and an unconfigured camera', asyn
 })
 
 it('is unavailable without a camera', async () => {
-  fetchMock.mockResolvedValue(response({ ...featureSettings, availability: { recording: false, events: false, ptz: false } }))
+  fetchMock.mockResolvedValue(response({ ...featureSettings, availability: { recording: false, events: false, ptz: false, slack: false } }))
   open()
   await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('after the camera is connected'))
   expect(sw()).toBeDisabled()
@@ -69,4 +69,47 @@ it('expires a refused passwordless session', async () => {
   fetchMock.mockResolvedValue(response({}, 403))
   const { expired } = open(events, true)
   await waitFor(() => expect(expired).toHaveBeenCalledOnce())
+})
+
+const slack = () => screen.getByRole('switch', { name: 'Notify in Slack on motion' })
+const notifying = { ...featureSettings, revision: 1, values: { ...featureSettings.values, onvif_events_enabled: true, slack_notifications_enabled: true } }
+
+it('turns on Slack messages without turning on motion clips', async () => {
+  const user = userEvent.setup()
+  open()
+  await waitFor(() => expect(slack()).toBeEnabled())
+  expect(slack()).not.toBeChecked()
+  fetchMock.mockResolvedValueOnce(response(notifying))
+  await user.click(slack())
+  expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual(notifying.values)
+  expect(slack()).toBeChecked()
+  expect(sw()).not.toBeChecked()
+})
+
+it('explains how to set up Slack when it is not configured', async () => {
+  fetchMock.mockResolvedValue(response({ ...featureSettings, availability: { ...featureSettings.availability, slack: false } }))
+  open()
+  await waitFor(() => expect(slack()).toHaveAccessibleDescription(/SLACK_BOT_TOKEN and SLACK_CHANNEL_ID/))
+  expect(slack()).toBeDisabled()
+})
+
+it.each([['not_in_channel', 'Invite the app'], ['missing_scope', 'files:write'], ['no_snapshot', 'without a picture']] as const)('explains the Slack problem %s', async (last_error, text) => {
+  fetchMock.mockResolvedValue(response(notifying))
+  open({ ...events, slack: { last_error } })
+  expect(await screen.findByRole('alert')).toHaveTextContent(text)
+})
+
+// TEMPORARY: remove with the Slack test button.
+const testButton = () => screen.getByRole('button', { name: 'Send test message' })
+it.each([[{ error: null }, 200, 'Sent. Check the Slack channel.'], [{ error: 'not_in_channel' }, 200, 'Invite the app'],
+  [{}, 504, 'not confirmed']] as const)('sends a Slack test message and shows the result %#', async (body, status, text) => {
+  const user = userEvent.setup()
+  open()
+  await waitFor(() => expect(testButton()).toBeEnabled())
+  fetchMock.mockResolvedValueOnce(response(body, status))
+  await user.click(testButton())
+  expect(fetchMock.mock.calls[1][0]).toBe('/api/slack-test')
+  expect(fetchMock.mock.calls[1][1]).toMatchObject({ method: 'POST', headers: { 'X-CSRF-Token': session.csrf_token } })
+  expect(await screen.findByText(new RegExp(text))).toBeVisible()
+  expect(testButton()).toBeEnabled()
 })
