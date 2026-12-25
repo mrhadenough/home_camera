@@ -75,7 +75,7 @@ MVP history means **recordings on the Docker host**, not camera microSD or Tapo 
 ## Simple UI
 
 ```text
-Camera Console                 Camera: Online   Motion recording: Armed
+Security Camera                Camera: Online   Motion recording: Armed
 [Live] [History] [Settings]
 
 +--------------------------------+  Pan / tilt

@@ -1,4 +1,4 @@
-# Tapo Camera Console
+# Security Camera
 
 A self-hosted web console for one TP-Link Tapo C200C: live video, pan and tilt, manual and motion recordings. It runs on a Linux server with Docker Compose and needs no Tapo cloud subscription. The camera can sit behind an ESP32 NAT router that controls its internet access.
 

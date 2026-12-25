@@ -58,7 +58,7 @@ function Login({ onLogin, notice }: { onLogin: (s: Session) => void; notice: str
   </div>
 }
 
-function Brand() { return <div className="brand"><Icon name="camera" size={20} /><span>Camera Console</span></div> }
+function Brand() { return <div className="brand"><Icon name="camera" size={20} /><span>Security Camera</span></div> }
 function errorMessage(e: unknown) { return e instanceof Error ? e.message : 'Something went wrong. Please try again.' }
 
 function useResource<T>(loader: (signal?: AbortSignal) => Promise<T>, expired: () => void, authDisabled = false) {
