@@ -20,54 +20,55 @@ async function open(props = {}) {
 }
 
 describe('Runtime settings', () => {
-  it('makes messages, pictures and videos separate opt-ins', async () => {
+  // Record on motion and Notify in Slack on motion are switches in their own card; this form only follows them.
+  const serverHas = (values: Partial<typeof featureSettings.values>) => fetchMock.mockResolvedValueOnce(response({ ...featureSettings, values: { ...featureSettings.values, ...values } }))
+  const box = (name: string) => screen.getByRole('checkbox', { name })
+  it('makes pictures and videos separate opt-ins that follow the motion switches', async () => {
     const user = userEvent.setup()
+    serverHas({ onvif_events_enabled: true, slack_notifications_enabled: true })
     await open()
-    const box = (name: string) => screen.getByRole('checkbox', { name })
-    const saved = () => JSON.parse(String(fetchMock.mock.lastCall?.[1]?.body))
-    const save = () => user.click(screen.getByRole('button', { name: 'Save settings' }))
-    for (const name of ['Send notifications', 'Include pictures', 'Include videos']) expect(box(name)).not.toBeChecked()
-    expect(box('Include pictures')).toBeDisabled()
-    await user.click(box('Send notifications'))
+    expect(screen.queryByRole('checkbox', { name: 'Record on motion' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('checkbox', { name: 'Send notifications' })).not.toBeInTheDocument()
+    for (const name of ['Include pictures', 'Include videos']) expect(box(name)).not.toBeChecked()
     expect(box('Include pictures')).toBeEnabled()
-    expect(box('Include pictures')).not.toBeChecked()
     expect(box('Include videos')).toBeDisabled() // Needs motion clips.
     expect(box('Include videos')).toHaveAccessibleDescription(/Record on motion/)
-    await save()
-    expect(saved()).toMatchObject({ onvif_events_enabled: true, motion_recording_enabled: false, slack_notifications_enabled: true, slack_pictures_enabled: false, slack_videos_enabled: false })
-    await user.click(box('Record on motion'))
-    await user.click(box('Include videos'))
-    await save()
-    expect(saved()).toMatchObject({ slack_pictures_enabled: false, slack_videos_enabled: true })
-    await user.click(box('Record on motion'))
-    expect(box('Include videos')).not.toBeChecked()
     await user.click(box('Include pictures'))
-    await user.click(box('Send notifications'))
-    expect(box('Include pictures')).not.toBeChecked()
+    await user.click(screen.getByRole('button', { name: 'Save settings' }))
+    expect(JSON.parse(String(fetchMock.mock.lastCall?.[1]?.body))).toMatchObject({ slack_notifications_enabled: true, slack_pictures_enabled: true, slack_videos_enabled: false })
   })
-  it('keeps Slack options off until the server is set up', async () => {
-    fetchMock.mockResolvedValueOnce(response({ ...featureSettings, availability: { ...featureSettings.availability, slack: false } }))
+  it('offers videos only with both motion switches on, and drops extras when Motion history goes off', async () => {
+    const user = userEvent.setup()
+    serverHas({ onvif_events_enabled: true, motion_recording_enabled: true, slack_notifications_enabled: true, slack_pictures_enabled: true })
     await open()
-    expect(screen.getByRole('checkbox', { name: 'Send notifications' })).toBeDisabled()
-    expect(screen.getByRole('checkbox', { name: 'Send notifications' })).toHaveAccessibleDescription(/SLACK_BOT_TOKEN/)
+    expect(box('Include videos')).toBeEnabled()
+    await user.click(box('Include videos'))
+    await user.click(box('Motion history'))
+    expect(box('Include pictures')).not.toBeChecked()
+    expect(box('Include videos')).not.toBeChecked()
+  })
+  it('keeps Slack options off until notifications are on', async () => {
+    await open()
+    expect(box('Include pictures')).toBeDisabled()
+    expect(box('Include pictures')).toHaveAccessibleDescription(/Notify in Slack on motion/)
+    expect(box('Include videos')).toBeDisabled()
   })
   it('saves explicit switches with CSRF and disarms motion when a dependency is turned off', async () => {
     const user = userEvent.setup()
+    serverHas({ onvif_events_enabled: true, motion_recording_enabled: true })
     const { onSaved } = await open()
     expect(screen.getByRole('slider', { name: 'Pan & tilt speed' })).toHaveValue('1')
     expect(screen.getByText('100%')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Save settings' })).toBeDisabled()
-    await user.click(screen.getByRole('checkbox', { name: 'Record on motion' }))
-    expect(screen.getByRole('checkbox', { name: 'Motion history' })).toBeChecked() // Turned on with it.
+    await user.click(box('Recording'))
     await user.click(screen.getByRole('button', { name: 'Save settings' }))
     expect(await screen.findByRole('status')).toHaveTextContent('Settings saved')
     expect(onSaved).toHaveBeenCalledOnce()
     expect(fetchMock).toHaveBeenLastCalledWith('/api/settings', expect.objectContaining({
       method: 'PUT', headers: expect.objectContaining({ 'X-CSRF-Token': session.csrf_token, 'If-Match': '0' }),
-      body: JSON.stringify({ ...featureSettings.values, onvif_events_enabled: true, motion_recording_enabled: true }),
+      body: JSON.stringify({ ...featureSettings.values, recording_enabled: false, onvif_events_enabled: true, motion_recording_enabled: false }),
     }))
-    await user.click(screen.getByRole('checkbox', { name: 'Recording' }))
-    expect(screen.getByRole('checkbox', { name: 'Record on motion' })).not.toBeChecked()
+    await user.click(box('Recording'))
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
   })
 

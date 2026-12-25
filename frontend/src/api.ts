@@ -141,9 +141,6 @@ const eventsCheck: Check<Events> = (v): v is Events => object(v) && Array.isArra
     typeof v.motion_recording.listening === 'boolean' && (!v.motion_recording.listening || (v.motion_recording.enabled && v.subscription === 'subscribed')) &&
     (v.motion_recording.last_result === null || ['started', 'busy', 'disabled', 'unavailable'].includes(v.motion_recording.last_result as string)))) &&
   (v.slack === undefined || (object(v.slack) && (v.slack.last_error === null || (slackProblems as readonly unknown[]).includes(v.slack.last_error))))
-// TEMPORARY: remove with the Slack test button.
-const slackTestCheck: Check<{ error: SlackProblem | null }> = (v): v is { error: SlackProblem | null } => object(v) &&
-  (v.error === null || (slackProblems as readonly unknown[]).includes(v.error))
 const systemCheck: Check<System> = (v): v is System => object(v) && (v.mode === 'demo' || v.mode === 'live') && v.camera_configured === (v.mode === 'live') && typeof v.recording_armed === 'boolean' && (v.mode === 'live' || v.recording_armed === false) && object(v.storage) && typeof v.storage.configured === 'boolean' && typeof v.version === 'string'
 const featureValuesCheck: Check<FeatureValues> = (v): v is FeatureValues => object(v) &&
   ['recording_enabled', 'onvif_events_enabled', 'motion_recording_enabled', 'slack_notifications_enabled', 'slack_pictures_enabled', 'slack_videos_enabled'].every(k => typeof v[k] === 'boolean') &&
@@ -297,9 +294,6 @@ export const api = {
     })
   },
   events: (signal?: AbortSignal) => json('events', eventsCheck, { signal }),
-  // TEMPORARY: remove with the Slack test button.
-  slackTest: (csrfToken: string, signal?: AbortSignal) =>
-    json('slack-test', slackTestCheck, { method: 'POST', signal, headers: { 'X-CSRF-Token': csrfToken } }),
   system: (signal?: AbortSignal) => json('system', systemCheck, { signal }),
   health: (signal?: AbortSignal) => json('health', healthCheck, { signal }),
   ptz: async (action: PtzRequest, csrfToken: string, signal?: AbortSignal) => {

@@ -124,11 +124,11 @@ export default function RecordingHistory({ data, loading, error, onRefresh, sess
     }
   }
   return <section className="card recording-history" aria-labelledby="recording-history-heading">
-    <div className="card-heading"><h2 id="recording-history-heading">Recordings</h2></div>
+    <div className="recording-header"><h2 id="recording-history-heading">Recordings</h2>
     <div className="recording-filters">
-      <label>Show<select value={reason} onChange={event => { setReason(event.target.value); setPlaying(undefined) }}><option value="all">All clips</option><option value="motion">Motion</option><option value="manual">Manual</option></select></label>
+      <label><span className="filter-label">Show</span><select value={reason} onChange={event => { setReason(event.target.value); setPlaying(undefined) }}><option value="all">All clips</option><option value="motion">Motion</option><option value="manual">Manual</option></select></label>
       <label>Date<input type="date" value={date} onChange={event => { setDate(event.target.value); setPlaying(undefined) }} /></label>
-    </div>
+    </div></div>
     {notice && <p role="status" className="info-message">{notice}</p>}
     {!data || !items.length ? <div className="empty-state"><h3>{!data ? loading ? 'Loading recordings…' : 'Recordings unavailable' : data.items.length ? 'No recordings match' : 'No recordings yet'}</h3>
       {data && <p>{data.items.length ? 'Choose another date or show all clips.' : 'Clips appear here by themselves after motion or a manual recording.'}</p>}</div> : <ul className="recording-gallery">{items.map(item => {
@@ -146,7 +146,7 @@ export default function RecordingHistory({ data, loading, error, onRefresh, sess
         <div className="recording-meta">
           <div className="recording-title"><span className={`reason-tag reason-${item.reason}`}>{item.reason === 'motion' ? 'Motion' : 'Manual'}</span>
             <time dateTime={when.toISOString()} title={when.toLocaleString()}>{when.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</time></div>
-          <p className="fine">{item.state === 'ready' ? `${item.duration_seconds === null ? 'Unknown length' : `${Math.round(item.duration_seconds)} sec`} · ${formatBytes(item.size_bytes)}` : problems[item.state]}</p>
+          {item.state === 'ready' && <p className="fine">{`${item.duration_seconds === null ? 'Unknown length' : `${Math.round(item.duration_seconds)} sec`} · ${formatBytes(item.size_bytes)}`}</p>}
           <div className="recording-actions">
             {open && <button aria-label="Close recording" onClick={() => setPlaying(undefined)}>Close</button>}
             {item.state === 'ready' && <a className="recording-download" aria-label="Download recording" href={recordingUrl(item.id, 'download')} download>Download</a>}

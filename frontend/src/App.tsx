@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useTheme } from './theme'
 import type { FormEvent, ReactNode } from 'react'
 import { api, ApiError } from './api'
 import type { Session } from './api'
@@ -58,6 +59,17 @@ function Login({ onLogin, notice }: { onLogin: (s: Session) => void; notice: str
   </div>
 }
 
+function ThemeSwitch() {
+  const { theme, toggle } = useTheme()
+  const next = theme === 'light' ? 'dark' : 'light'
+  return <button className="text-button theme-switch" aria-label={`Switch to ${next} theme`} title={`Switch to ${next} theme`} onClick={toggle}>
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {theme === 'light' ? <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z" />
+        : <><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></>}
+    </svg>
+  </button>
+}
+
 function Brand() { return <div className="brand"><Icon name="camera" size={20} /><span>Security Camera</span></div> }
 function errorMessage(e: unknown) { return e instanceof Error ? e.message : 'Something went wrong. Please try again.' }
 
@@ -91,6 +103,9 @@ function Card({ title, children, subtitle }: { title: string; children: ReactNod
 function Console({ session, onSignOut, onExpired }: { session: Session; onSignOut: () => void; onExpired: (notice?: string) => void }) {
   const [page, setPage] = useState<Page>(currentPage)
   const [settingsRevision, setSettingsRevision] = useState(0)
+  // The motion switches save at once and the settings form saves on submit; each reloads the other.
+  const [motionRevision, setMotionRevision] = useState(0)
+  const [formRevision, setFormRevision] = useState(0)
   const [logoutBusy, setLogoutBusy] = useState(false)
   const [logoutError, setLogoutError] = useState('')
   const heading = useRef<HTMLHeadingElement>(null)
@@ -131,10 +146,8 @@ function Console({ session, onSignOut, onExpired }: { session: Session; onSignOu
   }, [page, connectionStatus.data, connectionStatus.loading, connectionStatus.error, connectionStatus.retryable, connectionStatus.retry])
   const connection = headline(connectionStatus.data, connectionStatus.error)
   const needsAttention = connection.status !== 'ok' && !(connectionStatus.loading && !connectionStatus.data)
-  const liveDiagnostics = <div className="viewer-diagnostics">
-    {camera.error ? <><span role="alert" title={camera.error}>Camera unavailable: {camera.error}</span><button onClick={camera.retry}>Retry camera</button></>
-      : <button className="text-button" title={connection.detail} onClick={() => navigate('Settings')}>{connection.title}</button>}
-  </div>
+  // Only a problem is shown above the video; the Settings badge points to connection trouble.
+  const liveDiagnostics = camera.error ? <div role="alert" className="resource-error live-error"><div><strong>Camera unavailable</strong><p>{camera.error}</p></div><button onClick={camera.retry}>Retry camera</button></div> : null
   const system = useResource(api.system, onExpired)
   const health = useResource(api.health, onExpired)
   const resources = [['Camera', camera], ['Recordings', recordings], ['Events', events], ['System', system], ['API health', health]] as const
@@ -162,20 +175,20 @@ function Console({ session, onSignOut, onExpired }: { session: Session; onSignOu
   })
   const diagnostic = (value: string) => system.data ? value : system.loading ? 'Loading…' : 'Unavailable'
   return <div className={`app-shell page-${page.toLowerCase()}`}><a className="skip-link" href="#main">Skip to content</a>
-    <header className="app-header"><Brand /><nav aria-label="Main navigation">{(['Live', 'History', 'Settings'] as Page[]).map(item => <button key={item} aria-label={item} aria-describedby={item === 'Settings' && needsAttention ? 'settings-attention' : undefined} title={item} aria-current={page === item ? 'page' : undefined} onClick={() => navigate(item)}><Icon name={item} size={18} /><span>{item}</span>{item === 'Settings' && needsAttention && <span id="settings-attention" className="settings-badge" role="img" aria-label="Settings need attention">!</span>}</button>)}</nav><button className="text-button" onClick={logout} disabled={logoutBusy}>{logoutBusy ? 'Ending session…' : session.auth_disabled ? 'End session' : 'Sign out'}</button></header>
+    <header className="app-header"><Brand /><nav aria-label="Main navigation">{(['Live', 'History', 'Settings'] as Page[]).map(item => <button key={item} aria-label={item} aria-describedby={item === 'Settings' && needsAttention ? 'settings-attention' : undefined} title={item} aria-current={page === item ? 'page' : undefined} onClick={() => navigate(item)}><Icon name={item} size={18} /><span>{item}</span>{item === 'Settings' && needsAttention && <span id="settings-attention" className="settings-badge" role="img" aria-label="Settings need attention">!</span>}</button>)}</nav><div className="header-actions"><ThemeSwitch /><button className="text-button" onClick={logout} disabled={logoutBusy}>{logoutBusy ? 'Ending session…' : session.auth_disabled ? 'End session' : 'Sign out'}</button></div></header>
     <div className="main-shell">
-      <main id="main" className="content"><div className={page === 'Live' ? 'sr-only' : 'page-heading'}><div><h1 tabIndex={-1} ref={heading}>{page === 'Live' ? 'Camera' : page === 'History' ? 'History' : 'Settings'}</h1>{page !== 'Live' && <p className="muted">{page === 'History' ? 'Clips saved on your server.' : 'Your camera and what it does.'}</p>}</div></div>
+      <main id="main" className="content"><h1 className="sr-only" tabIndex={-1} ref={heading}>{page === 'Live' ? 'Camera' : page === 'History' ? 'History' : 'Settings'}</h1>
         {session.auth_disabled && <div role="alert" className="error-message auth-warning"><details><summary><strong>Console login is disabled.</strong> Network access grants camera & firewall control.</summary><p>Anyone who can reach this console can view/control the camera and change firewall rules. Restrict access to your trusted local/Tailscale network.</p></details></div>}
         {logoutError && <p role="alert" className="error-message">Sign out failed: {logoutError} You are still signed in.</p>}
         {page !== 'Live' && resources.filter(([, r]) => r.error).map(([name, r]) => <div role="alert" className="resource-error" key={name}><div><strong>{name} unavailable</strong><p>{r.error}</p></div><button onClick={r.retry}>Retry {name.toLowerCase()}</button></div>)}
         {page === 'Live' && <LiveCamera camera={camera.data} session={session} onExpired={onExpired} diagnostics={liveDiagnostics} onSettings={() => navigate('Settings')} />}
         {page === 'History' && <div className="settings-stack history-stack">
-          <MotionRecording session={session} events={events.data} onExpired={onExpired} onSaved={() => { events.retry(); system.retry() }} />
           <RecordingHistory data={recordings.data} loading={recordings.loading} error={recordings.error} onRefresh={() => { recordings.retry(); events.retry() }} session={session} onExpired={onExpired} />
           <EventHistory data={events.data} loading={events.loading} /></div>}
         {page === 'Settings' && <div className="settings-stack">
           <CameraSetup session={session} onExpired={onExpired} data={connectionStatus.data} loading={connectionStatus.loading} error={connectionStatus.error} onRefresh={connectionStatus.retry} onSaved={saved} />
-          <FeatureSettings key={`features-${settingsRevision}`} session={session} onExpired={onExpired} onSaved={() => { events.retry(); system.retry() }} />
+          <MotionRecording key={`motion-${settingsRevision}-${formRevision}`} session={session} events={events.data} onExpired={onExpired} onSaved={() => { events.retry(); system.retry(); setMotionRevision(n => n + 1) }} />
+          <FeatureSettings key={`features-${settingsRevision}-${motionRevision}`} session={session} onExpired={onExpired} onSaved={() => { events.retry(); system.retry(); setFormRevision(n => n + 1) }} />
           <CameraInternet key={settingsRevision} session={session} onExpired={onExpired} />
           <details className="advanced-settings"><summary>Technical details</summary><div className="settings-grid">
             <Card title="Connection"><Diagnostics rows={[

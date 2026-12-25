@@ -62,7 +62,7 @@ describe('camera setup', () => {
     cameraOffline()
     check('configuration', { status: 'waiting', detail: 'The video service is starting.' }) // Less useful than the real cause.
     render(<App />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Camera offline' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Settings' }))
     expect(await screen.findByRole('button', { name: 'Check again' })).toBeEnabled()
     expect(card().getByRole('status')).toHaveTextContent('not connected to its Wi-Fi')
     expect(screen.queryByLabelText('Camera password')).not.toBeInTheDocument()

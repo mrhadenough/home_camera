@@ -192,7 +192,6 @@ class SlackNotifier:
         self.alerts = deque(maxlen=20)  # To find the message a clip belongs to.
         self.stopping = threading.Event()
         self.lock = threading.Lock()
-        self.test_lock = threading.Lock()  # TEMPORARY: Slack test button.
         self.thread = None
         self.video_thread = None
 
@@ -250,15 +249,6 @@ class SlackNotifier:
             self.clips.put_nowait((alert, id))
         except queue.Full:
             logger.warning("A Slack motion video was skipped: earlier ones are still being sent.")
-
-    def test(self):
-        """TEMPORARY: send one message now, the way motion does. Returns the problem or None."""
-        try:
-            return self._deliver(Alert(int(time.time())), "Test message")
-        except SlackError as error:
-            return error.code
-        except Exception:
-            return "rejected"
 
     def _run(self):
         while not self.stopping.is_set():

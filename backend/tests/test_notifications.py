@@ -472,32 +472,3 @@ def test_switch_cannot_be_turned_on_without_slack_setup(settings):  # noqa: F811
         initial = client.get("/api/settings").json()
         assert initial["availability"]["slack"] is False
         assert save(client, {**initial["values"], "onvif_events_enabled": True, "slack_notifications_enabled": True}, h).status_code == 409
-
-
-# TEMPORARY: remove with the Slack test button.
-def test_test_button_sends_a_labelled_message_and_reports_the_result(configured):
-    app = create_app(configured)
-    fake_events(app)
-    slack = FakeSlack()
-    app.state.notifier.client, app.state.notifier.snapshot = slack, lambda: JPEG
-    with TestClient(app, base_url=ORIGIN) as client:
-        h = headers(client)
-        assert client.post("/api/slack-test", headers={"Origin": ORIGIN}).status_code == 403
-        assert slack.sent == []
-        reply = client.post("/api/slack-test", headers=h)
-        assert (reply.status_code, reply.json()) == (200, {"error": None})
-        assert slack.kinds() == ["text"] and slack.sent[0][2].startswith("Test message")  # Pictures are off.
-        app.state.notifier.pictures = True
-        client.post("/api/slack-test", headers=h)
-        assert slack.kinds() == ["text", "text", "image"]
-        slack.image_error = slack.text_error = SlackError("not_in_channel")
-        assert client.post("/api/slack-test", headers=h).json() == {"error": "not_in_channel"}
-        with app.state.notifier.test_lock:
-            assert client.post("/api/slack-test", headers=h).status_code == 409
-
-
-def test_test_button_needs_slack_setup(settings):  # noqa: F811
-    app = create_app(settings)
-    fake_events(app)
-    with TestClient(app, base_url=ORIGIN) as client:
-        assert client.post("/api/slack-test", headers=headers(client)).status_code == 409

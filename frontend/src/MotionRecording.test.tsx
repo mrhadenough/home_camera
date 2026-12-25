@@ -113,18 +113,3 @@ it.each([['not_in_channel', 'Invite the app'], ['missing_scope', 'files:write'],
   open({ ...events, slack: { last_error } })
   expect(await screen.findByRole('alert')).toHaveTextContent(text)
 })
-
-// TEMPORARY: remove with the Slack test button.
-const testButton = () => screen.getByRole('button', { name: 'Send test message' })
-it.each([[{ error: null }, 200, 'Sent. Check the Slack channel.'], [{ error: 'not_in_channel' }, 200, 'Invite the app'],
-  [{}, 504, 'not confirmed']] as const)('sends a Slack test message and shows the result %#', async (body, status, text) => {
-  const user = userEvent.setup()
-  open()
-  await waitFor(() => expect(testButton()).toBeEnabled())
-  fetchMock.mockResolvedValueOnce(response(body, status))
-  await user.click(testButton())
-  expect(fetchMock.mock.calls[1][0]).toBe('/api/slack-test')
-  expect(fetchMock.mock.calls[1][1]).toMatchObject({ method: 'POST', headers: { 'X-CSRF-Token': session.csrf_token } })
-  expect(await screen.findByText(new RegExp(text))).toBeVisible()
-  expect(testButton()).toBeEnabled()
-})

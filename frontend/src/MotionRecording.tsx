@@ -50,21 +50,6 @@ export default function MotionRecording({ session, events, onExpired, onSaved }:
   // Turning a switch off keeps the motion log and manual recording as they were.
   const toggle = (on: boolean) => change({ motion_recording_enabled: on, ...(on ? { recording_enabled: true, onvif_events_enabled: true } : {}) })
   const toggleSlack = (on: boolean) => change({ slack_notifications_enabled: on, ...(on ? { onvif_events_enabled: true } : {}) })
-  // TEMPORARY: Slack test button. Remove with api.slackTest and POST /api/slack-test.
-  const [testing, setTesting] = useState(false)
-  const [testResult, setTestResult] = useState('')
-  async function testSlack() {
-    const signal = request.current!.signal
-    setTesting(true); setTestResult('Sending…')
-    try {
-      const { error: problem } = await api.slackTest(session.csrf_token, signal)
-      if (!signal.aborted) setTestResult(problem ? slackProblems[problem] : 'Sent. Check the Slack channel.')
-    } catch (e) {
-      if (signal.aborted) return
-      if (expired(e)) { onExpired(); return }
-      setTestResult('The test was not confirmed. Check the Slack channel before trying again.')
-    } finally { if (!signal.aborted) setTesting(false) }
-  }
   const slackOn = !!settings?.values.slack_notifications_enabled
   const slackAvailable = !!settings?.availability.slack
   const slackProblem = slackOn && events?.slack?.last_error
@@ -72,7 +57,7 @@ export default function MotionRecording({ session, events, onExpired, onSaved }:
     .join(', ').replace(/, ([^,]*)$/, ' and $1')
   const slackStatus = !settings ? '' : !settings.availability.events ? 'Available after the camera is connected.'
     : !slackAvailable ? 'Set SLACK_BOT_TOKEN and SLACK_CHANNEL_ID on the server first.'
-      : slackOn ? `On. Sends ${slackSends} for each motion. Choose pictures and videos in Settings.` : 'Off. Turn on to send a text message to Slack. Pictures and videos are separate choices in Settings.'
+      : slackOn ? `On. Sends ${slackSends} for each motion. Choose pictures and videos below.` : 'Off. Turn on to send a text message to Slack. Pictures and videos are separate choices below.'
   const on = !!settings?.values.motion_recording_enabled
   const available = !!settings?.availability.events && !!settings.availability.recording
   const status = !settings ? error ? '' : 'Loading…'
@@ -86,7 +71,6 @@ export default function MotionRecording({ session, events, onExpired, onSaved }:
     {on && events?.motion_recording?.last_result === 'unavailable' && <p role="alert" className="error-message">The last motion could not be recorded. Check free space under Settings → Technical details.</p>}
     <label><span><strong>Notify in Slack on motion</strong><span className="fine" id="slack-status">{slackStatus}</span></span>
       <input type="checkbox" role="switch" aria-label="Notify in Slack on motion" aria-describedby="slack-status" checked={slackOn} disabled={!settings || busy || (!slackAvailable && !slackOn)} onChange={event => { void toggleSlack(event.target.checked) }} /></label>
-    {slackAvailable && <p><button type="button" disabled={testing} onClick={() => { void testSlack() }}>Send test message</button> <span className="fine" aria-live="polite">{testResult}</span></p>}
     {slackProblem && <p role="alert" className="error-message">{slackProblems[slackProblem]}</p>}
     {error && <p role="alert" className="error-message">{error} {!settings && <button onClick={() => { setError(''); setAttempt(n => n + 1) }}>Retry</button>}</p>}
   </section>

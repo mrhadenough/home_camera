@@ -176,13 +176,13 @@ function StreamViewer({ name, configured, onExpired, children, diagnostics, onSe
     setMuted(videoRef.current.muted)
   }
   return <>
+    {diagnostics}
     {configured ? <section className="viewer" aria-label="Camera video">
-      <div className="viewer-top"><span className="viewer-name">{name}</span>{diagnostics}<span className="status-chip" role="status">{stateLabels[state]}</span></div>
       <div className="video-clip"><video ref={videoRef} className={`live-video zoom-${zoom.replace('.', '-')}`} autoPlay muted={muted} playsInline aria-label="Configured camera stream" />
+        <span className={`live-indicator live-${state}`} role="status">{state === 'live' ? <><span className="live-dot" aria-hidden="true" /><span className="sr-only">Live</span></> : stateLabels[state]}</span>
         {needsPlay ? <div className="video-overlay"><button className="primary" onClick={play}>Play</button></div>
           : explanations[state] && <p className="video-overlay">{explanations[state]}</p>}</div>
     </section> : <section className="viewer" aria-label="Offline video placeholder">
-      <div className="viewer-top"><span className="viewer-name">{name}</span>{diagnostics}<span className="status-chip">No stream</span></div>
       <div className="viewer-empty"><h2>Camera not connected</h2><p>No live feed yet. Open Settings to see what needs attention.</p>{onSettings && <button onClick={onSettings}>Set up camera</button>}</div>
     </section>}
     {children(configured ? { state, audio, muted, zoom, snapshotError, snapshot, toggleMute, setZoom } : undefined)}

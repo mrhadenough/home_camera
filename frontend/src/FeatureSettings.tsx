@@ -58,16 +58,13 @@ export default function FeatureSettings({ session, onExpired, onSaved }: {
   const toggles = [
     ['recording_enabled', 'Recording', 'Save clips on this server. Turning this off stops the current clip.', settings?.availability.recording],
     ['onvif_events_enabled', 'Motion history', 'List detected motion under History.', settings?.availability.events],
-    ['motion_recording_enabled', 'Record on motion', 'Save a clip automatically when the camera sees motion.', settings?.availability.events && settings?.availability.recording],
   ] as const
   // Pictures and videos leave this server, so each needs its own choice and nothing turns them on.
   const slack = settings?.availability.slack
   const slackToggles = [
-    ['slack_notifications_enabled', 'Send notifications', 'A text message with the time of each motion.',
-      slack, !settings?.availability.events ? 'Available after the camera is connected.' : 'Set SLACK_BOT_TOKEN and SLACK_CHANNEL_ID on the server first.'],
-    ['slack_pictures_enabled', 'Include pictures', 'Adds a camera picture to the message.', slack && values?.slack_notifications_enabled, 'Needs Send notifications.'],
+    ['slack_pictures_enabled', 'Include pictures', 'Adds a camera picture to the message.', slack && values?.slack_notifications_enabled, 'Needs Notify in Slack on motion.'],
     ['slack_videos_enabled', 'Include videos', 'Adds the clip, without sound, to the message thread when motion ends.',
-      slack && values?.slack_notifications_enabled && values.motion_recording_enabled, 'Needs Send notifications and Record on motion.'],
+      slack && values?.slack_notifications_enabled && values.motion_recording_enabled, 'Needs Notify in Slack on motion and Record on motion.'],
   ] as const
   return <section className="card feature-settings"><div className="card-heading"><h2>Recording and movement</h2></div>
     {!values ? <>{!error && <p role="status">Loading settings…</p>}{error && <><p role="alert" className="error-message">{error}</p><button onClick={() => setAttempt(n => n + 1)}>Retry settings</button></>}</> :

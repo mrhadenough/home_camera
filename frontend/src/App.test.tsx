@@ -22,7 +22,8 @@ beforeEach(() => {
 async function openConsole() {
   render(<App />)
   await screen.findByRole('heading', { name: 'Camera' })
-  await waitFor(() => expect(screen.queryByText('Checking the camera…')).not.toBeInTheDocument())
+  // Let the camera, status and settings responses arrive.
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
 }
 async function openLogin() {
   overrides['/api/session'] = () => response({}, 401)
@@ -324,7 +325,7 @@ describe('Camera console', () => {
     await openConsole()
     await user.click(screen.getByRole('button', { name: 'Settings' }))
     expect(screen.getByText('Recording on motion').nextElementSibling).toHaveTextContent('Ready')
-    expect(await screen.findByRole('checkbox', { name: 'Record on motion' })).toBeInTheDocument()
+    expect(await screen.findByRole('switch', { name: 'Record on motion' })).toBeInTheDocument()
   })
 
   it('loads the recording library again on History entry and reports configured storage without arming automatic recording', async () => {

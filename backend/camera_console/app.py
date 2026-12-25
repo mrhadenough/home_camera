@@ -560,18 +560,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def event_history():
         return {**events.status(), "slack": notifier.status()}
 
-    # TEMPORARY: remove with the Slack test button.
-    @app.post("/api/slack-test", dependencies=[Depends(mutation)])
-    def slack_test():
-        if not notifier.configured:
-            raise HTTPException(409, "Slack is not set up on the server")
-        if not notifier.test_lock.acquire(blocking=False):
-            raise HTTPException(409, "A test message is already being sent")
-        try:
-            return {"error": notifier.test()}
-        finally:
-            notifier.test_lock.release()
-
     @app.get("/api/system", dependencies=[Depends(authenticated)])
     def system():
         return {"mode": settings.camera_mode, "camera_configured": settings.camera_mode == "live", "recording_armed": (events.motion_listening() and recordings.status()["available"]),
