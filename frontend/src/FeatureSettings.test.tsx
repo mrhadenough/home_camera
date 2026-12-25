@@ -20,6 +20,37 @@ async function open(props = {}) {
 }
 
 describe('Runtime settings', () => {
+  it('makes messages, pictures and videos separate opt-ins', async () => {
+    const user = userEvent.setup()
+    await open()
+    const box = (name: string) => screen.getByRole('checkbox', { name })
+    const saved = () => JSON.parse(String(fetchMock.mock.lastCall?.[1]?.body))
+    const save = () => user.click(screen.getByRole('button', { name: 'Save settings' }))
+    for (const name of ['Send notifications', 'Include pictures', 'Include videos']) expect(box(name)).not.toBeChecked()
+    expect(box('Include pictures')).toBeDisabled()
+    await user.click(box('Send notifications'))
+    expect(box('Include pictures')).toBeEnabled()
+    expect(box('Include pictures')).not.toBeChecked()
+    expect(box('Include videos')).toBeDisabled() // Needs motion clips.
+    expect(box('Include videos')).toHaveAccessibleDescription(/Record on motion/)
+    await save()
+    expect(saved()).toMatchObject({ onvif_events_enabled: true, motion_recording_enabled: false, slack_notifications_enabled: true, slack_pictures_enabled: false, slack_videos_enabled: false })
+    await user.click(box('Record on motion'))
+    await user.click(box('Include videos'))
+    await save()
+    expect(saved()).toMatchObject({ slack_pictures_enabled: false, slack_videos_enabled: true })
+    await user.click(box('Record on motion'))
+    expect(box('Include videos')).not.toBeChecked()
+    await user.click(box('Include pictures'))
+    await user.click(box('Send notifications'))
+    expect(box('Include pictures')).not.toBeChecked()
+  })
+  it('keeps Slack options off until the server is set up', async () => {
+    fetchMock.mockResolvedValueOnce(response({ ...featureSettings, availability: { ...featureSettings.availability, slack: false } }))
+    await open()
+    expect(screen.getByRole('checkbox', { name: 'Send notifications' })).toBeDisabled()
+    expect(screen.getByRole('checkbox', { name: 'Send notifications' })).toHaveAccessibleDescription(/SLACK_BOT_TOKEN/)
+  })
   it('saves explicit switches with CSRF and disarms motion when a dependency is turned off', async () => {
     const user = userEvent.setup()
     const { onSaved } = await open()

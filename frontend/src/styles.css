@@ -167,6 +167,9 @@ svg { flex-shrink: 0; }
 .feature-toggle label { display: flex; align-items: center; gap: 10px; font-weight: 500; }
 .feature-toggle input[type="checkbox"] { width: 18px; height: 18px; margin: 0; }
 .feature-toggle .fine { margin: 6px 0 0 28px; }
+.feature-settings .slack-settings { margin: 20px 0; border: 1px solid var(--line); border-radius: 6px; padding: 14px; }
+.slack-settings legend { padding: 0 6px; font-weight: 500; }
+.slack-settings .feature-toggle:last-child { border-bottom: 0; padding-bottom: 0; }
 .feature-settings label[for="ptz-speed"] { display: block; margin-top: 18px; }
 .feature-settings input[type="range"] { display: inline-block; vertical-align: middle; width: min(75%, 300px); margin: 12px 12px 12px 0; }
 .feature-settings .speed-value { font-size: 13px; color: var(--muted); }

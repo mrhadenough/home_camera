@@ -128,7 +128,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     firewall = CameraFirewall(settings, password=connections.value.router_password.get_secret_value())
     recordings = Recordings(settings, source=connections.media_source)
     recordings.network_ready = connections.network.ready
-    notifier = SlackNotifier(settings, source=connections.media_source)
+    notifier = SlackNotifier(settings, source=connections.media_source, open_clip=recordings.open_clip)
+    recordings.on_motion_clip = notifier.clip
     events = Events(settings, camera.account if isinstance(camera, LiveCamera) else None,
                     on_motion=recordings.motion, on_alert=notifier.motion)
     events.network_ready = connections.network.ready
@@ -147,6 +148,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         await asyncio.to_thread(firewall.start)
         await asyncio.to_thread(recordings.initialize)
+        notifier.configure(preferences.value)
         await asyncio.to_thread(events.configure, preferences.value)
         await asyncio.to_thread(events.start)
         async def pair_camera():
@@ -257,6 +259,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         raise HTTPException(409, "This feature requires camera or storage setup on the server")
                 preferences.save(payload)
                 recordings.configure(payload)
+                notifier.configure(payload)
             if isinstance(camera, LiveCamera) and camera.onvif:
                 camera.onvif.set_velocity(payload.ptz_velocity)
             try:

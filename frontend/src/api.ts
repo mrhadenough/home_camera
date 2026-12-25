@@ -28,16 +28,25 @@ export type Events = {
   motion_recording?: { enabled: boolean; listening: boolean; last_result: 'started' | 'busy' | 'disabled' | 'unavailable' | null }
   slack?: { last_error: SlackProblem | null }
 }
-const slackProblems = ['not_in_channel', 'channel_not_found', 'missing_scope', 'invalid_auth', 'unreachable', 'rejected', 'no_snapshot'] as const
+const slackProblems = ['not_in_channel', 'channel_not_found', 'missing_scope', 'invalid_auth', 'unreachable', 'rejected', 'no_snapshot', 'no_video'] as const
 export type SlackProblem = typeof slackProblems[number]
 export type System = {
   mode: 'demo' | 'live'; camera_configured: boolean; recording_armed: boolean
   storage: { configured: boolean }; version: string
 }
 export type FeatureValues = {
-  recording_enabled: boolean; onvif_events_enabled: boolean; motion_recording_enabled: boolean; slack_notifications_enabled: boolean
+  recording_enabled: boolean; onvif_events_enabled: boolean; motion_recording_enabled: boolean
+  slack_notifications_enabled: boolean; slack_pictures_enabled: boolean; slack_videos_enabled: boolean
   ptz_velocity: number; recording_max_seconds: number; recording_storage_max_bytes: number
   recording_min_free_bytes: number; recording_retention_days: number
+}
+/** Turns off every option whose requirements are off; the server refuses such combinations. */
+export function withoutOrphans(values: FeatureValues): FeatureValues {
+  const motion_recording_enabled = values.motion_recording_enabled && values.recording_enabled && values.onvif_events_enabled
+  const slack_notifications_enabled = values.slack_notifications_enabled && values.onvif_events_enabled
+  return { ...values, motion_recording_enabled, slack_notifications_enabled,
+    slack_pictures_enabled: values.slack_pictures_enabled && slack_notifications_enabled,
+    slack_videos_enabled: values.slack_videos_enabled && slack_notifications_enabled && motion_recording_enabled }
 }
 export type FeatureSettings = { values: FeatureValues; revision: number; availability: { recording: boolean; events: boolean; ptz: boolean; slack: boolean } }
 // Public saved configuration only. Secrets are write-only and never part of a response.
@@ -137,13 +146,15 @@ const slackTestCheck: Check<{ error: SlackProblem | null }> = (v): v is { error:
   (v.error === null || (slackProblems as readonly unknown[]).includes(v.error))
 const systemCheck: Check<System> = (v): v is System => object(v) && (v.mode === 'demo' || v.mode === 'live') && v.camera_configured === (v.mode === 'live') && typeof v.recording_armed === 'boolean' && (v.mode === 'live' || v.recording_armed === false) && object(v.storage) && typeof v.storage.configured === 'boolean' && typeof v.version === 'string'
 const featureValuesCheck: Check<FeatureValues> = (v): v is FeatureValues => object(v) &&
-  ['recording_enabled', 'onvif_events_enabled', 'motion_recording_enabled', 'slack_notifications_enabled'].every(k => typeof v[k] === 'boolean') &&
+  ['recording_enabled', 'onvif_events_enabled', 'motion_recording_enabled', 'slack_notifications_enabled', 'slack_pictures_enabled', 'slack_videos_enabled'].every(k => typeof v[k] === 'boolean') &&
   typeof v.ptz_velocity === 'number' && Number.isFinite(v.ptz_velocity) && v.ptz_velocity >= 0.1 && v.ptz_velocity <= 1 &&
   [['recording_max_seconds', 1, 86400], ['recording_storage_max_bytes', 1048576, 1024 ** 5],
     ['recording_min_free_bytes', 0, 1024 ** 5], ['recording_retention_days', 1, 3650]].every(([key, low, high]) =>
     typeof v[key] === 'number' && Number.isSafeInteger(v[key]) && (v[key] as number) >= (low as number) && (v[key] as number) <= (high as number)) &&
   (!v.motion_recording_enabled || (v.recording_enabled === true && v.onvif_events_enabled === true)) &&
-  (!v.slack_notifications_enabled || v.onvif_events_enabled === true)
+  (!v.slack_notifications_enabled || v.onvif_events_enabled === true) &&
+  (!v.slack_pictures_enabled || v.slack_notifications_enabled === true) &&
+  (!v.slack_videos_enabled || (v.slack_notifications_enabled === true && v.motion_recording_enabled === true))
 const featureSettingsCheck: Check<FeatureSettings> = (v): v is FeatureSettings => object(v) && featureValuesCheck(v.values) && bytes(v.revision) &&
   object(v.availability) && ['recording', 'events', 'ptz', 'slack'].every(k => typeof (v.availability as Record<string, unknown>)[k] === 'boolean')
 const healthCheck: Check<Health> = (v): v is Health => object(v) && v.status === 'ok' && (v.mode === 'demo' || v.mode === 'live')

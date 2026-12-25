@@ -20,7 +20,7 @@ Tested with a C200C, hardware 5.0, firmware 1.5.7.
 
 ### To do
 
-- [ ] **Confirm Slack motion messages** with the real camera and Slack. The code is ready: [setup](docs/recordings-events.md#slack-messages-on-motion).
+- [ ] **Confirm Slack pictures and videos** with the real camera and Slack. The code is ready: [setup](docs/recordings-events.md#slack-messages-on-motion).
 - [ ] **Auto tracking switch.** Needs a router forward to camera port 443 and probably the TP-Link account password. Turn console login on first. Until then, use the Tapo app. [Findings](docs/camera-capabilities.md#motion-detection-versus-tracking)
 - [ ] **Turn on console login** where `APP_DISABLE_AUTH=1` is set. Without it, anyone who can reach the console controls the camera and firewall.
 - [ ] **Record from before the motion starts.**

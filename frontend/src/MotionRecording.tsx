@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { api, ApiError } from './api'
+import { api, ApiError, withoutOrphans } from './api'
 import type { Events, FeatureSettings, FeatureValues, Session, SlackProblem } from './api'
 
 const slackProblems: Record<SlackProblem, string> = {
@@ -10,6 +10,7 @@ const slackProblems: Record<SlackProblem, string> = {
   unreachable: 'Slack could not be reached, so the last message was not sent.',
   rejected: 'Slack did not accept the last message.',
   no_snapshot: 'The last message was sent without a picture.',
+  no_video: 'The last video could not be sent. The clip may still be in History.',
 }
 
 export default function MotionRecording({ session, events, onExpired, onSaved }: {
@@ -36,7 +37,7 @@ export default function MotionRecording({ session, events, onExpired, onSaved }:
     const signal = request.current!.signal
     setBusy(true); setError('')
     try {
-      const next = await api.setSettings({ ...settings.values, ...values }, session.csrf_token, settings.revision, signal)
+      const next = await api.setSettings(withoutOrphans({ ...settings.values, ...values }), session.csrf_token, settings.revision, signal)
       if (signal.aborted) return
       setSettings(next); onSaved()
     } catch (e) {
@@ -67,9 +68,11 @@ export default function MotionRecording({ session, events, onExpired, onSaved }:
   const slackOn = !!settings?.values.slack_notifications_enabled
   const slackAvailable = !!settings?.availability.slack
   const slackProblem = slackOn && events?.slack?.last_error
+  const slackSends = ['a message', settings?.values.slack_pictures_enabled && 'a picture', settings?.values.slack_videos_enabled && 'a video'].filter(Boolean)
+    .join(', ').replace(/, ([^,]*)$/, ' and $1')
   const slackStatus = !settings ? '' : !settings.availability.events ? 'Available after the camera is connected.'
     : !slackAvailable ? 'Set SLACK_BOT_TOKEN and SLACK_CHANNEL_ID on the server first.'
-      : slackOn ? 'On. Sends a message and a picture for each motion.' : 'Off. Turn on to send a message and a picture to Slack.'
+      : slackOn ? `On. Sends ${slackSends} for each motion. Choose pictures and videos in Settings.` : 'Off. Turn on to send a text message to Slack. Pictures and videos are separate choices in Settings.'
   const on = !!settings?.values.motion_recording_enabled
   const available = !!settings?.availability.events && !!settings.availability.recording
   const status = !settings ? error ? '' : 'Loading…'

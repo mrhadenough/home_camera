@@ -185,6 +185,7 @@ class Recordings:
         self.enabled = settings.recording_directory is not None
         self.worker = worker or FFmpegWorker(settings, source=source)
         self.network_ready = lambda: True
+        self.on_motion_clip = None  # Called with (id, monotonic start) when a motion clip is ready.
         self.lock = threading.RLock()
         self.directory_fd = None
         self.lock_fd = None
@@ -395,7 +396,8 @@ class Recordings:
         """Apply under lock; an active clip keeps its original encoding policy."""
         with self.lock:
             self.enabled = preferences.recording_enabled
-            values = preferences.model_dump(exclude={"recording_enabled", "ptz_velocity", "slack_notifications_enabled"})
+            values = preferences.model_dump(exclude={"recording_enabled", "ptz_velocity", "slack_notifications_enabled",
+                                                     "slack_pictures_enabled", "slack_videos_enabled"})
             self.settings = replace(self.settings, **values)
             if isinstance(self.worker, FFmpegWorker):
                 self.worker.settings = self.settings
@@ -479,6 +481,8 @@ class Recordings:
 
     def _run(self, id):
         fd = None
+        motion_clip = False
+        started_at = time.monotonic()  # The wall clock can be stepped.
         try:
             fd = os.open(id + ".part", os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW, 0o600,
                          dir_fd=self.directory_fd)
@@ -511,6 +515,7 @@ class Recordings:
                 os.fsync(self.directory_fd)
                 self._update(id, state="ready", ended_at=time.time(), duration_seconds=duration,
                              size_bytes=size, error=None)
+                motion_clip = self.motion_clip  # False if Start was pressed: then it is a manual one.
                 self.active_id = None
         except Exception:
             with self.lock:
@@ -532,6 +537,15 @@ class Recordings:
             with self.lock:
                 if self.active_id == id:
                     self.active_id = None
+        if motion_clip and self.on_motion_clip:
+            self.on_motion_clip(id, started_at)
+
+    def open_clip(self, id):
+        """A ready clip as a private read-only descriptor; the caller closes it."""
+        with self.lock:
+            if self._find(id)["state"] != "ready":
+                raise RecordingError(409, "Recording is not ready.")
+            return self._open(id)
 
     def media(self, id, download=False):
         with self.lock:

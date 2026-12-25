@@ -13,6 +13,9 @@ class FeatureSettings(BaseModel):
     motion_recording_enabled: bool = Field(strict=True)
     # Defaults keep preferences saved by earlier versions valid.
     slack_notifications_enabled: bool = Field(default=False, strict=True)
+    # Camera media leaves the server only when each kind is chosen.
+    slack_pictures_enabled: bool = Field(default=False, strict=True)
+    slack_videos_enabled: bool = Field(default=False, strict=True)
     ptz_velocity: float = Field(ge=0.1, le=1.0, strict=True, allow_inf_nan=False)
     recording_max_seconds: int = Field(ge=1, le=86400, strict=True)
     recording_storage_max_bytes: int = Field(ge=1024**2, le=1024**5, strict=True)
@@ -25,6 +28,10 @@ class FeatureSettings(BaseModel):
             raise ValueError("Motion clips require events and server recording")
         if self.slack_notifications_enabled and not self.onvif_events_enabled:
             raise ValueError("Slack alerts require events")
+        if (self.slack_pictures_enabled or self.slack_videos_enabled) and not self.slack_notifications_enabled:
+            raise ValueError("Slack pictures and videos require Slack alerts")
+        if self.slack_videos_enabled and not self.motion_recording_enabled:
+            raise ValueError("Slack videos require motion clips")
         return self
 
 
@@ -39,7 +46,8 @@ class FeatureStore:
             motion_recording_enabled=(settings.motion_recording_enabled and settings.onvif_events_enabled
                                       and settings.recording_directory is not None),
             **{name: getattr(settings, name) for name in FeatureSettings.model_fields
-               if name not in {"recording_enabled", "onvif_events_enabled", "motion_recording_enabled", "slack_notifications_enabled"}},
+               if name not in {"recording_enabled", "onvif_events_enabled", "motion_recording_enabled"}
+               and not name.startswith("slack_")},
         )
 
     def initialize(self):

@@ -86,6 +86,21 @@ it('turns on Slack messages without turning on motion clips', async () => {
   expect(sw()).not.toBeChecked()
 })
 
+it('says what is sent and drops videos when motion clips are turned off', async () => {
+  const user = userEvent.setup()
+  const all = { ...armed, values: { ...armed.values, slack_notifications_enabled: true, slack_pictures_enabled: true, slack_videos_enabled: true } }
+  fetchMock.mockResolvedValue(response(all))
+  open()
+  await waitFor(() => expect(slack()).toHaveAccessibleDescription(/Sends a message, a picture and a video/))
+  fetchMock.mockResolvedValueOnce(response({ ...all, values: { ...all.values, motion_recording_enabled: false, slack_videos_enabled: false } }))
+  await user.click(sw())
+  expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({ ...all.values, motion_recording_enabled: false, slack_videos_enabled: false })
+  expect(slack()).toHaveAccessibleDescription(/Sends a message and a picture for/)
+  fetchMock.mockResolvedValueOnce(response(featureSettings))
+  await user.click(slack())
+  expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body))).toMatchObject({ slack_notifications_enabled: false, slack_pictures_enabled: false })
+})
+
 it('explains how to set up Slack when it is not configured', async () => {
   fetchMock.mockResolvedValue(response({ ...featureSettings, availability: { ...featureSettings.availability, slack: false } }))
   open()
@@ -93,7 +108,7 @@ it('explains how to set up Slack when it is not configured', async () => {
   expect(slack()).toBeDisabled()
 })
 
-it.each([['not_in_channel', 'Invite the app'], ['missing_scope', 'files:write'], ['no_snapshot', 'without a picture']] as const)('explains the Slack problem %s', async (last_error, text) => {
+it.each([['not_in_channel', 'Invite the app'], ['missing_scope', 'files:write'], ['no_snapshot', 'without a picture'], ['no_video', 'video could not be sent']] as const)('explains the Slack problem %s', async (last_error, text) => {
   fetchMock.mockResolvedValue(response(notifying))
   open({ ...events, slack: { last_error } })
   expect(await screen.findByRole('alert')).toHaveTextContent(text)

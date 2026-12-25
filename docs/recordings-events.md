@@ -80,15 +80,30 @@ This trigger is generic motion, not person recognition. It does not send PTZ com
 
 ## Slack messages on motion
 
-Optional. Each motion sends one message with a picture to one Slack channel. Reports less
-than 10 seconds apart are one motion, as for clips. **Record on motion** can stay off.
+Optional. Each motion sends one message to one Slack channel. Reports less than 10 seconds
+apart are one motion, as for clips. **Settings → Recording and movement → Slack on motion**
+has three separate choices, all off at first:
+
+| Option | What leaves the server | Needs |
+|---|---|---|
+| **Send notifications** | Text with the time of the motion | |
+| **Include pictures** | One camera picture, added to the message | Send notifications |
+| **Include videos** | The motion clip without sound, in the message thread | Send notifications, Record on motion |
+
+A video arrives after the motion ends and the clip is saved. A motion longer than the maximum
+clip length sends several videos to the same thread. Clips over 50 MB are not uploaded; the
+thread gets a note instead. Manual recordings are never sent. The recording on the server
+keeps its sound. Turning an option off also stops uploads that have not started, but does not
+delete what is already in Slack.
 
 1. Create a Slack app with the bot scopes `chat:write` and `files:write`, install it, and
    invite it to a channel. Prefer a private channel: its members see the camera pictures.
 2. Set these in `.env`, then run `make up`:
    - `SLACK_BOT_TOKEN`: the Bot User OAuth Token, `xoxb-...`. App-level tokens (`xapp-...`) do not work.
    - `SLACK_CHANNEL_ID`: the channel ID, `C...`, not its name.
-3. Turn on **History → Notify in Slack on motion**. It starts off.
+3. Turn on **Send notifications** in Settings, and pictures or videos if you want them.
+   **History → Notify in Slack on motion** is the same switch as **Send notifications**; turning
+   it off also clears the picture and video choices.
 
 The server needs outbound HTTPS to `slack.com` and `files.slack.com`. The camera does not
 need Internet access. Messages are sent in the background and never delay a recording. The

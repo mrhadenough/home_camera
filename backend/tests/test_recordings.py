@@ -505,6 +505,33 @@ def test_repeated_motion_extends_one_clip_until_it_is_quiet(motion_recorder):
     assert worker.starts == 2
 
 
+def test_only_ready_motion_clips_are_announced(motion_recorder):
+    service, worker = motion_recorder
+    clips = []
+    service.on_motion_clip = lambda id, started_at: clips.append((id, started_at))
+    before = time.monotonic()
+    service.motion()
+    item = finished(service)
+    assert [c[0] for c in clips] == [item["id"]] and before <= clips[0][1] <= time.monotonic()
+    fd = service.open_clip(item["id"])
+    assert os.read(fd, 7) == b"fixture"
+    os.close(fd)
+    service.change("start")  # Manual.
+    service.change("stop")
+    finished(service)
+    service.motion()
+    service.change("start")  # Taken over by hand.
+    service.change("stop")
+    finished(service)
+    worker.fail = True
+    time.sleep(0.45)
+    service.motion()
+    assert finished(service)["state"] == "failed"
+    with pytest.raises(RecordingError):
+        service.open_clip(service.list()["items"][0]["id"])
+    assert len(clips) == 1
+
+
 def test_motion_beyond_the_maximum_length_continues_in_a_new_clip(motion_recorder):
     service, worker = motion_recorder
     service.motion()
