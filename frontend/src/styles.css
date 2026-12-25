@@ -170,6 +170,7 @@ svg { flex-shrink: 0; }
 .feature-settings label[for="ptz-speed"] { display: block; margin-top: 18px; }
 .feature-settings input[type="range"] { display: inline-block; vertical-align: middle; width: min(75%, 300px); margin: 12px 12px 12px 0; }
 .feature-settings .speed-value { font-size: 13px; color: var(--muted); }
+.feature-settings form > .info-message, .feature-settings form > .error-message { margin: 16px 0 0; }
 .advanced-settings { margin-block: 20px; }
 summary { cursor: pointer; font-size: 13px; font-weight: 500; padding-block: 8px; }
 details[open] > summary { margin-bottom: 14px; }
