@@ -6,7 +6,6 @@ import type { Session } from './api'
 import CameraInternet from './CameraInternet'
 import LiveCamera from './LiveCamera'
 import RecordingHistory from './RecordingHistory'
-import MotionRecording from './MotionRecording'
 import { RecordingStorage } from './ManualRecording'
 import EventHistory, { subscriptionLabel } from './EventHistory'
 import FeatureSettings from './FeatureSettings'
@@ -103,9 +102,6 @@ function Card({ title, children, subtitle }: { title: string; children: ReactNod
 function Console({ session, onSignOut, onExpired }: { session: Session; onSignOut: () => void; onExpired: (notice?: string) => void }) {
   const [page, setPage] = useState<Page>(currentPage)
   const [settingsRevision, setSettingsRevision] = useState(0)
-  // The motion switches save at once and the settings form saves on submit; each reloads the other.
-  const [motionRevision, setMotionRevision] = useState(0)
-  const [formRevision, setFormRevision] = useState(0)
   const [logoutBusy, setLogoutBusy] = useState(false)
   const [logoutError, setLogoutError] = useState('')
   const heading = useRef<HTMLHeadingElement>(null)
@@ -187,8 +183,7 @@ function Console({ session, onSignOut, onExpired }: { session: Session; onSignOu
           <EventHistory data={events.data} loading={events.loading} /></div>}
         {page === 'Settings' && <div className="settings-stack">
           <CameraSetup session={session} onExpired={onExpired} data={connectionStatus.data} loading={connectionStatus.loading} error={connectionStatus.error} onRefresh={connectionStatus.retry} onSaved={saved} />
-          <MotionRecording key={`motion-${settingsRevision}-${formRevision}`} session={session} events={events.data} onExpired={onExpired} onSaved={() => { events.retry(); system.retry(); setMotionRevision(n => n + 1) }} />
-          <FeatureSettings key={`features-${settingsRevision}-${motionRevision}`} session={session} onExpired={onExpired} onSaved={() => { events.retry(); system.retry(); setFormRevision(n => n + 1) }} />
+          <FeatureSettings key={settingsRevision} session={session} events={events.data} onExpired={onExpired} onSaved={() => { events.retry(); system.retry() }} />
           <CameraInternet key={settingsRevision} session={session} onExpired={onExpired} />
           <details className="advanced-settings"><summary>Technical details</summary><div className="settings-grid">
             <Card title="Connection"><Diagnostics rows={[

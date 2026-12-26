@@ -325,7 +325,7 @@ describe('Camera console', () => {
     await openConsole()
     await user.click(screen.getByRole('button', { name: 'Settings' }))
     expect(screen.getByText('Recording on motion').nextElementSibling).toHaveTextContent('Ready')
-    expect(await screen.findByRole('switch', { name: 'Record on motion' })).toBeInTheDocument()
+    expect(await screen.findByRole('switch', { name: 'Record a clip' })).toBeInTheDocument()
   })
 
   it('loads the recording library again on History entry and reports configured storage without arming automatic recording', async () => {

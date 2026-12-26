@@ -223,10 +223,6 @@ svg { flex-shrink: 0; }
 .recording-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
 .recording-row .fine { margin: 4px 0 0; }
 .recording-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.motion-recording > label { display: flex; align-items: center; justify-content: space-between; gap: 16px; cursor: pointer; }
-.motion-recording > label + label { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
-.motion-recording label .fine { display: block; margin-top: 4px; }
-.motion-recording input { flex-shrink: 0; width: 22px; height: 22px; margin: 0; }
 .motion-log summary { cursor: pointer; }
 .motion-log > .fine, .motion-log > ul { margin: 12px 0 0; }
 /* History uses the whole window so the gallery can show as many clips as fit. */
@@ -311,18 +307,22 @@ svg { flex-shrink: 0; }
 .connection-check input { flex-shrink: 0; }
 .feature-settings { margin-bottom: 20px; }
 .feature-settings fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
-.feature-toggle { padding-block: 14px; border-bottom: 1px solid var(--line); }
-.feature-toggle:first-child { padding-top: 0; }
-.feature-toggle label { display: flex; align-items: center; gap: 10px; font-weight: 500; }
-.feature-toggle input[type="checkbox"] { width: 18px; height: 18px; margin: 0; }
-.feature-toggle .fine { margin: 6px 0 0 28px; }
-.feature-settings .slack-settings { margin: 20px 0; border: 1px solid var(--line); border-radius: 6px; padding: 14px; }
-.slack-settings legend { padding: 0 6px; font-weight: 500; }
-.slack-settings .feature-toggle:last-child { border-bottom: 0; padding-bottom: 0; }
-.feature-settings label[for="ptz-speed"] { display: block; margin-top: 18px; }
-.feature-settings input[type="range"] { display: inline-block; vertical-align: middle; width: min(75%, 300px); margin: 12px 12px 12px 0; }
+.setting-switch { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-block: 14px; border-top: 1px solid var(--line); }
+.card-heading + .setting-switch { border-top: 0; padding-top: 0; }
+.setting-switch label { cursor: pointer; }
+.setting-switch label .fine { display: block; margin-top: 4px; }
+.setting-switch input { flex-shrink: 0; width: 22px; height: 22px; margin: 0; }
+.setting-switch.nested { border-top: 0; padding-block: 8px; }
+.setting-switch.nested input { width: 18px; height: 18px; }
+.slack-extras { margin: 0 0 8px 16px; padding-left: 16px; border-left: 2px solid var(--line); }
+.slack-extras > .fine { margin: 0 0 4px; }
+.feature-settings form { margin-top: 6px; padding-top: 14px; border-top: 1px solid var(--line); }
+.feature-settings legend { padding: 0; font-weight: 600; }
+.feature-settings form .info-message, .feature-settings form .error-message { margin: 16px 0 0; }
+.feature-settings label[for="ptz-speed"] { display: block; font-weight: 500; }
+.speed-row { display: flex; align-items: center; gap: 12px; }
+.speed-row input[type="range"] { width: min(75%, 300px); margin-block: 12px; }
 .feature-settings .speed-value { font-size: 13px; color: var(--muted); }
-.feature-settings form > .info-message, .feature-settings form > .error-message { margin: 16px 0 0; }
 .advanced-settings { margin-block: 20px; }
 summary { cursor: pointer; font-size: 13px; font-weight: 500; padding-block: 8px; }
 details[open] > summary { margin-bottom: 14px; }
